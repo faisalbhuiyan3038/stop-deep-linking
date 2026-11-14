@@ -63,11 +63,11 @@
   }
 
   // ---- 0. https App Links ----
-  // Android hands a plain https link (youtube.com, reddit.com ...) to an installed app
-  // when the *page* starts the navigation during a user tap. The same URL loaded by
-  // the *browser* (chrome.tabs.update) stays in the browser. So for tap-driven
-  // top-level https navigations we cancel the page's navigation and let the
-  // extension load the URL instead.
+  // Android hands an https link (youtube.com, play.google.com ...) to an installed app when
+  // the navigation chain was started by a tap in the page; script redirects and server
+  // redirects in the 15 s after that tap inherit it. So every top-level navigation to
+  // another site is cancelled here and handed to the extension, which asks (known app
+  // sites) or loads it from the browser side, where no app can open.
   const isTop = W === W.top;
   const REDIRECTORS = [
     // [host regex, path regex, param]: unwrap click-trackers so the final URL is loaded directly
@@ -99,18 +99,27 @@
     }
     return u.href;
   }
-  function routeInBrowser(raw, newTab, vector) {
+  function routeInBrowser(raw, newTab, vector, gesture) {
     if (!cfg.enabled || !cfg.appLinks) return false;
     let u;
     try { u = new URL_(String(raw), document.baseURI); } catch { return false; }
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     if (bypassUrl === u.href) { bypassUrl = null; return false; }
-    if (!port) return false; // bridge not connected yet: don't risk a dead link
     const url = unwrap(u);
-    // Same-origin navigations are left alone: single-page apps intercept those
-    // themselves, and App Links matter when you leave a site (Google result -> YouTube).
+    // Same-origin navigations are left alone (single-page apps intercept those, and the
+    // browser keeps same-host links in the tab). If one redirects to another site, the
+    // extension's redirect rules catch that hop.
     if (new URL_(url).origin === location.origin) return false;
-    send({ type: 'route', url, newTab, vector });
+    send({ type: 'route', url, newTab, vector, gesture: !!gesture });
+    if (!port) {
+      // An inline script can navigate before the bridge has connected. Hold the
+      // navigation; if the extension never answers (disabled mid-load), let it go.
+      setTimeout(() => {
+        if (port) return;
+        bypassUrl = new URL_(url).href;
+        if (newTab) origOpen.call(W, url, '_blank'); else location.href = url;
+      }, 3000);
+    }
     return true;
   }
 
@@ -119,11 +128,11 @@
     addEL.call(W.navigation, 'navigate', (e) => {
       if (!e.cancelable) return;
       if (guard(e.destination.url, 'navigate:' + e.navigationType)) { e.preventDefault(); return; }
-      // tap-driven, top-level, cross-document GET navigation
+      // top-level, cross-document GET navigation, with or without a tap: a script redirect
+      // without a tap still opens an app if the page itself was reached by a tap.
       if (isTop && !e.destination.sameDocument && !e.formData && !e.downloadRequest &&
           (e.navigationType === 'push' || e.navigationType === 'replace') &&
-          (e.userInitiated || hasGesture()) &&
-          routeInBrowser(e.destination.url, false, 'navigate')) {
+          routeInBrowser(e.destination.url, false, 'navigate', e.userInitiated || hasGesture())) {
         e.preventDefault();
       }
     });
@@ -137,7 +146,7 @@
     if (a && guard(a.href, 'link-click', e.isTrusted)) {
       e.preventDefault();
     } else if (a && e.isTrusted && e.type === 'click' && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
-        !a.hasAttribute('download') && /^_blank$/i.test(a.target || '') && routeInBrowser(a.href, true, 'link-new-tab')) {
+        !a.hasAttribute('download') && /^_blank$/i.test(a.target || '') && routeInBrowser(a.href, true, 'link-new-tab', true)) {
       // target=_blank opens in a new tab, which the navigate event above never sees
       e.preventDefault();
     }
@@ -265,7 +274,8 @@
   }
   addEL.call(W, 'submit', (e) => {
     const f = e.target;
-    const action = (e.submitter && e.submitter.formAction) || (f && f.action);
+    // (a submit button's .formAction reads as the page URL when it has no formaction attribute)
+    const action = (e.submitter && e.submitter.hasAttribute('formaction') && e.submitter.formAction) || (f && f.action);
     if (guard(action, 'form-submit', e.isTrusted)) e.preventDefault();
   }, true);
 
@@ -284,11 +294,14 @@
         cfg = { enabled: !!d.enabled, gestureSchemes: d.gestureSchemes || [], appLinks: !!d.appLinks, ready: true };
         // A redirect fired before we knew this site is allow-listed: replay it.
         if (!wasReady && !cfg.enabled && lastEarly) { const u = lastEarly; lastEarly = null; location.href = u; }
-      } else if (d.type === 'open' && typeof d.url === 'string' && appUrl(d.url)) {
+      } else if (d.type === 'open' && typeof d.url === 'string' && (appUrl(d.url) || /^https?:/i.test(d.url))) {
+        // user pressed "Open app" (its tap is still the page's user activation)
         bypassUrl = new URL_(d.url).href;
-        location.href = d.url; // user pressed "Open app" (transient activation still valid)
-      } else if (d.type === 'go' && typeof d.url === 'string' && /^https?:/i.test(d.url)) {
-        location.href = d.url; // "Open in browser" fallback
+        location.href = d.url;
+      } else if (d.type === 'proceed' && typeof d.url === 'string') {
+        // remembered "open in app" for this site: navigate as the page wanted to
+        bypassUrl = new URL_(d.url, document.baseURI).href;
+        if (d.newTab) origOpen.call(W, d.url, '_blank'); else location.href = d.url;
       } else if (d.type === 'route-failed' && typeof d.url === 'string') {
         bypassUrl = new URL_(d.url, document.baseURI).href; // extension unavailable: navigate normally
         if (d.newTab) origOpen.call(W, d.url, '_blank'); else location.href = d.url;

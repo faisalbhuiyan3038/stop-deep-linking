@@ -1,78 +1,99 @@
-// Test site: each page launches an app using a different technique.
+// One local HTTP server that plays several sites (the browser maps *.test to 127.0.0.1):
+//   site.test        the page you are on
+//   app.test         a site whose app is installed AND which the extension knows (like youtube.com)
+//   other-app.test   a site whose app is installed but the extension does NOT know
+//   web.test         an ordinary site with no app
+//   short.test       a link shortener / interstitial
+//   www.google.test  a search engine with /url?q= click-tracking links
 import http from 'node:http';
 
-const INTENT = 'intent://scan/#Intent;scheme=zxing;package=com.google.zxing.client.android;S.browser_fallback_url=https%3A%2F%2Fexample.com%2Ffallback;end';
+export const APP_HOSTS = ['app.test', 'other-app.test']; // apps "installed" on the simulated phone
+export const KNOWN_APP_DOMAINS = ['app.test'];           // what the extension is told about
+
+let PORT = 0;
+export const u = (host, path = '/') => `http://${host}:${PORT}${path}`;
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
 const page = (body, head = '') => `<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">${head}<title>t</title></head>
+<meta name="viewport" content="width=device-width,initial-scale=1">${head}<title>t</title>
+<style>a,button{display:block;font-size:34px;margin:24px 8px;padding:12px}</style></head>
 <body><h1>test</h1>${body}</body></html>`;
+const link = (href, extra = '') => `<a id=t href="${esc(href)}" ${extra}>tap me</a>`;
 
-// id -> { html, expect: url fragment the browser would try to launch, gesture: needs a click }
-export const CASES = {
-  'location-href':   { html: page(`<script>location.href=${JSON.stringify(INTENT)}</script>`), expect: 'intent://scan' },
-  'location-replace':{ html: page(`<script>location.replace('market://details?id=com.example')</script>`), expect: 'market://details' },
-  'location-assign': { html: page(`<script>setTimeout(()=>location.assign('fb://profile/123'),300)</script>`), expect: 'fb://profile' },
-  'window-location': { html: page(`<script>window.location='snssdk1128://aweme/detail/1'</script>`), expect: 'snssdk1128://' },
-  'top-location':    { html: page(`<script>top.location.href='twitter://user?id=1'</script>`), expect: 'twitter://user' },
-  'meta-refresh':    { html: page('', `<meta http-equiv="refresh" content="0;url=zoomus://zoom.us/join?confno=1">`), expect: 'zoomus://' },
-  'window-open':     { html: page(`<script>window.open('instagram://user?username=x')</script>`), expect: 'instagram://' },
-  'iframe-src':      { html: page(`<script>const f=document.createElement('iframe');f.src='youtube://watch?v=1';document.body.append(f)</script>`), expect: 'youtube://' },
-  'iframe-attr':     { html: page(`<script>const f=document.createElement('iframe');f.setAttribute('src','spotify://track/1');document.body.append(f)</script>`), expect: 'spotify://' },
-  'iframe-html':     { html: page(`<div id=d></div><script>d.innerHTML='<iframe src="reddit://r/all"></iframe>'</script>`), expect: 'reddit://' },
-  'iframe-static':   { html: page(`<iframe src="pinterest://board/1"></iframe>`), expect: 'pinterest://' },
-  'form-submit':     { html: page(`<form id=f action="whatsapp://send" method=get><input name=text value=hi></form><script>f.submit()</script>`), expect: 'whatsapp://send' },
-  'form-blank':      { html: page(`<form id=f target=_blank action="tg://resolve" method=get><input name=domain value=x></form><script>f.submit()</script>`), expect: 'tg://resolve' },
-  'synthetic-click': { html: page(`<a id=a href="linkedin://profile/1">x</a><script>a.click()</script>`), expect: 'linkedin://' },
-  'delayed-redirect':{ html: page(`<script>setTimeout(()=>location.href='market://details?id=late',1500)</script>`), expect: 'market://details?id=late' },
-  'http-redirect':   { redirect: 'market://details?id=redirected', expect: 'market://details?id=redirected' },
-  'http-redirect-chain': { redirect: '/case/http-redirect', expect: 'market://details?id=redirected' },
-  'xorigin-iframe':  { html: (p2) => page(`<iframe src="http://localhost:${p2}/case/location-href-frame"></iframe>`), expect: 'msteams://' },
-  'location-href-frame': { html: page(`<script>location.href='msteams://l/meetup-join/1'</script>`), expect: 'msteams://', internal: true },
-  // ---- user taps ----
-  'click-intent':    { html: page(`<a id=t href="${INTENT}" style="display:block;font-size:40px">Open in app</a>`), expect: 'intent://scan', click: '#t' },
-  'click-blank':     { html: page(`<a id=t target=_blank href="vnd.youtube://watch?v=1" style="display:block;font-size:40px">Open</a>`), expect: 'vnd.youtube://', click: '#t' },
-  'click-js':        { html: page(`<button id=t style="font-size:40px" onclick="location.href='amzn://apps/android?p=x'">Open</button>`), expect: 'amzn://apps', click: '#t' },
-  'click-span-in-a': { html: page(`<a href="fb://page/1"><span id=t style="font-size:40px">Inner</span></a>`), expect: 'fb://page', click: '#t' },
-  // ---- https App Links: tap-driven cross-site navigations must be loaded by the browser ----
-  // (OTHER is replaced with the second server's origin = a different site)
-  'applink-click':   { html: page(`<a id=t href="OTHER/ok?v=click" style="display:block;font-size:40px">YouTube video</a>`), click: '#t', route: 'OTHER/ok?v=click' },
-  'applink-js':      { html: page(`<button id=t style="font-size:40px" onclick="location.href='OTHER/ok?v=js'">Go</button>`), click: '#t', route: 'OTHER/ok?v=js' },
-  'applink-blank':   { html: page(`<a id=t target=_blank href="OTHER/ok?v=blank" style="display:block;font-size:40px">New tab</a>`), click: '#t', route: 'OTHER/ok?v=blank', newTab: true },
-  'applink-google':  { html: page(`<a id=t href="/url?q=OTHER/ok%3Fv%3Dgoogle&sa=U" style="display:block;font-size:40px">Result</a>`), click: '#t', route: 'OTHER/ok?v=google', fakeOrigin: 'https://www.google.com' },
-  'applink-bing':    { html: page(`<a id=t href="/ck/a?!&&p=abc&u=BING64&ntb=1" style="display:block;font-size:40px">Result</a>`), click: '#t', route: 'OTHER/ok?v=bing', fakeOrigin: 'https://www.bing.com' },
-  // left to the page (no tap / same origin / POST / same document)
-  'applink-auto':    { html: page(`<script>location.href='OTHER/ok?v=auto'</script>`), native: 'OTHER/ok?v=auto' },
-  'applink-same':    { html: page(`<a id=t href="/ok?v=same" style="display:block;font-size:40px">same</a>`), click: '#t', native: '/ok?v=same' },
-  'applink-post':    { html: page(`<form method=post action="OTHER/ok?v=post"><input name=a value=1><button id=t style="font-size:40px">Send</button></form>`), click: '#t', native: 'OTHER/ok?v=post' },
-  'applink-hash':    { html: page(`<a id=t href="#section" style="display:block;font-size:40px">hash</a><div style="height:3000px"></div><p id=section>s</p>`), click: '#t', native: '#section' },
-  'spa-intercept':   { html: page(`<a id=t href="/spa/next" style="display:block;font-size:40px">spa</a><script>navigation.addEventListener('navigate',e=>{if(e.canIntercept&&new URL(e.destination.url).pathname==='/spa/next')e.intercept({handler(){document.title='spa-ok'}})})</script>`), click: '#t', native: '/spa/next', title: 'spa-ok' },
-  // ---- must NOT be blocked ----
-  'mailto-click':    { html: page(`<a id=t href="mailto:a@b.c" style="font-size:40px">mail</a>`), expect: 'mailto:a@b.c', click: '#t', allowed: true },
-  'mailto-auto':     { html: page(`<script>location.href='mailto:spam@b.c'</script>`), expect: 'mailto:spam@b.c' },
-  'normal-link':     { html: page(`<a id=t href="/ok" style="font-size:40px">next</a>`), click: '#t', navigatesTo: '/ok', allowed: true },
-  'normal-redirect': { html: page(`<script>location.href='/ok'</script>`), navigatesTo: '/ok', allowed: true },
-  'normal-302':      { redirect: '/ok', navigatesTo: '/ok', allowed: true },
+// intent:// with a web fallback, like most "Open in app" buttons
+const INTENT = () => `intent://scan/#Intent;scheme=zxing;package=com.google.zxing.client.android;S.browser_fallback_url=${encodeURIComponent(u('web.test', '/fallback'))};end`;
+// vipshort-style: unknown app, fallback is a Play-Store-like App Link
+const INTENT_STORE = () => `intent://open/222958#Intent;scheme=viabrowser;package=com.vipul.via_browser;S.browser_fallback_url=${encodeURIComponent(u('app.test', '/store/apps/details?id=com.vipul.via_browser'))};end`;
+
+// Page bodies, keyed by path on site.test (functions so the port is filled in late).
+export const PAGES = {
+  // ---- custom schemes fired by the page right after you arrive (by tapping a link) ----
+  'location-href': () => page(`<script>location.href=${JSON.stringify(INTENT())}</script>`),
+  'location-replace': () => page(`<script>location.replace('market://details?id=com.example')</script>`),
+  'location-assign': () => page(`<script>setTimeout(()=>location.assign('fb://profile/123'),300)</script>`),
+  'window-location': () => page(`<script>window.location='snssdk1128://aweme/detail/1'</script>`),
+  'top-location': () => page(`<script>top.location.href='twitter://user?id=1'</script>`),
+  'meta-refresh': () => page('', `<meta http-equiv="refresh" content="0;url=zoomus://zoom.us/join?confno=1">`),
+  'form-submit': () => page(`<form id=f action="whatsapp://send" method=get><input name=text value=hi></form><script>f.submit()</script>`),
+  'synthetic-click': () => page(`<a id=a href="linkedin://profile/1">x</a><script>a.click()</script>`),
+  'delayed-redirect': () => page(`<script>setTimeout(()=>location.href='market://details?id=late',1500)</script>`),
+  'mailto-auto': () => page(`<script>location.href='mailto:spam@example.com'</script>`),
+  'iframe-src': () => page(`<script>const f=document.createElement('iframe');f.src='youtube://watch?v=1';document.body.append(f)</script>`),
+  'iframe-static': () => page(`<iframe src="pinterest://board/1"></iframe>`),
+  // ---- custom schemes on tap ----
+  'click-intent': () => page(link(INTENT())),
+  'click-blank': () => page(link('vnd.youtube://watch?v=1', 'target=_blank')),
+  'click-js': () => page(`<button id=t onclick="location.href='amzn://apps/android?p=x'">tap me</button>`),
+  'click-span-in-a': () => page(`<a href="fb://page/1"><span id=t>tap me</span></a>`),
+  'click-iframe': () => page(`<button id=t onclick="const f=document.createElement('iframe');f.src='spotify://track/1';document.body.append(f)">tap me</button>`),
+  'click-window-open': () => page(`<button id=t onclick="window.open('instagram://user?username=x')">tap me</button>`),
+  'click-form-blank': () => page(`<form target=_blank action="tg://resolve" method=get><input name=domain value=x><button id=t>tap me</button></form>`),
+  'interstitial': () => page(link(INTENT_STORE()) + `<a href="${esc(u('web.test', '/ok'))}">continue in browser</a>`),
+  'mailto-tap': () => page(link('mailto:a@example.com')),
+  // ---- https App Links ----
+  'applink-tap': () => page(link(u('app.test', '/watch?v=tap'))),
+  'applink-tap-unknown': () => page(link(u('other-app.test', '/item/1'))),
+  'applink-blank': () => page(link(u('app.test', '/watch?v=blank'), 'target=_blank')),
+  'applink-js-tap': () => page(`<button id=t onclick="location.href='${u('app.test', '/watch?v=js')}'">tap me</button>`),
+  'applink-auto': () => page(`<script>location.href='${u('app.test', '/watch?v=auto')}'</script>`),
+  'applink-auto-unknown': () => page(`<script>location.href='${u('other-app.test', '/item/auto')}'</script>`),
+  'applink-302-same': () => page(link('/r302?to=' + encodeURIComponent(u('app.test', '/watch?v=302')))),
+  'applink-302-same-unknown': () => page(link('/r302?to=' + encodeURIComponent(u('other-app.test', '/item/302')))),
+  'applink-shortener': () => page(link(u('short.test', '/s302?to=' + encodeURIComponent(u('app.test', '/watch?v=short'))))),
+  'applink-short-js': () => page(link(u('short.test', '/sjs?to=' + encodeURIComponent(u('app.test', '/watch?v=shortjs'))))),
+  'applink-post': () => page(`<form method=post action="${u('app.test', '/post')}"><input name=a value=1><button id=t>tap me</button></form>`),
+  // ---- ordinary navigation that must keep working ----
+  'normal-link': () => page(link('/ok?v=link')),
+  'normal-redirect': () => page(`<script>location.href='/ok?v=script'</script>`),
+  'normal-302': () => page(link('/r302?to=/ok%3Fv%3D302')),
+  'crosssite-web': () => page(link(u('web.test', '/ok?v=cross'))),
+  'hash-link': () => page(`${link('#section')}<div style="height:3000px"></div><p id=section>s</p>`),
+  'spa-intercept': () => page(`${link('/spa/next')}<script>navigation.addEventListener('navigate',e=>{if(e.canIntercept&&new URL(e.destination.url).pathname==='/spa/next')e.intercept({handler(){document.title='spa-ok'}})})</script>`),
 };
 
-export const other = (p2) => `http://localhost:${p2}`;
+function handler(req, res) {
+  const host = (req.headers.host || '').split(':')[0];
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  const html = (s) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(s); };
+  if (p === '/r302' || p === '/s302') { res.writeHead(302, { location: url.searchParams.get('to') }); return res.end(); }
+  if (p === '/sjs') return html(page(`<p>redirecting…</p><script>setTimeout(()=>location.replace(${JSON.stringify(url.searchParams.get('to'))}),200)</script>`));
+  if (p === '/from') return html(page(link(url.searchParams.get('to'))));
+  if (p === '/url' && host.includes('google')) { res.writeHead(302, { location: url.searchParams.get('q') }); return res.end(); }
+  if (p === '/search' && host.includes('google')) return html(page(link('/url?q=' + encodeURIComponent(url.searchParams.get('to')) + '&sa=U')));
+  if (p === '/xframe') return html(page(`<iframe src="${u('web.test', '/frame-launch')}"></iframe>`));
+  if (p === '/frame-launch') return html(page(`<script>location.href='msteams://l/meetup-join/1'</script>`));
+  if (p.startsWith('/case/')) {
+    const f = PAGES[p.slice(6)];
+    if (f) return html(f());
+  }
+  if (req.method === 'POST') { req.resume(); return html(page(`<p id=ok>${host} POST ok</p>`)); }
+  html(page(`<p id=ok>${host}${p}</p>`));
+}
 
-export function start(port = 0) {
+export function start() {
   return new Promise((resolve) => {
-    let p2 = 0;
-    const handler = (req, res) => {
-      const url = new URL(req.url, 'http://x');
-      if (url.pathname === '/ok') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page('<p id=ok>ok</p>')); }
-      const m = url.pathname.match(/^\/case\/([\w-]+)$/);
-      const c = m && CASES[m[1]];
-      if (!c) { res.writeHead(404); return res.end('nf'); }
-      if (c.redirect) { res.writeHead(302, { location: c.redirect }); return res.end(); }
-      res.writeHead(200, { 'content-type': 'text/html' });
-      res.end((typeof c.html === 'function' ? c.html(p2) : c.html).replaceAll('OTHER', `http://localhost:${p2}`));
-    };
-    const s1 = http.createServer(handler), s2 = http.createServer(handler);
-    s2.listen(0, '127.0.0.1', () => {
-      p2 = s2.address().port;
-      s1.listen(port, '127.0.0.1', () => resolve({ port: s1.address().port, port2: p2, close: () => { s1.close(); s2.close(); } }));
-    });
+    const s = http.createServer(handler);
+    s.listen(0, '127.0.0.1', () => { PORT = s.address().port; resolve({ port: PORT, close: () => s.close() }); });
   });
 }

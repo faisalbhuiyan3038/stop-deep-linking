@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Stop Deep Linking",
-  "version": "1.0.0",
-  "description": "Stops websites from launching apps (intent://, market://, fb:// …). Ask, block, or allow per site.",
+  "version": "2.0.0",
+  "description": "Asks before a website opens an app (intent://, market://, YouTube, Play Store links …). Like Firefox's \"Ask before opening\".",
   "minimum_chrome_version": "111",
-  "permissions": ["storage", "declarativeNetRequest"],
+  "permissions": ["storage", "declarativeNetRequest", "webRequest"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "src/background.js" },
   "content_scripts": [
@@ -18,7 +18,7 @@
     },
     {
       "matches": ["<all_urls>"],
-      "js": ["src/bridge.js"],
+      "js": ["src/common.js", "src/bridge.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_origin_as_fallback": true
@@ -31,7 +31,7 @@
   },
   "options_ui": { "page": "popup.html", "open_in_tab": true },
   "web_accessible_resources": [
-    { "resources": ["blocked.html"], "matches": ["<all_urls>"] }
+    { "resources": ["ask.html"], "matches": ["<all_urls>"] }
   ],
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
 }

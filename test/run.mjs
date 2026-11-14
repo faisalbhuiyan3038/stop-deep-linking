@@ -1,236 +1,241 @@
-// Real-browser test: loads the unpacked extension into Chromium-based browsers,
-// emulates an Android phone, and runs every deep-link technique from server.mjs.
-//   node test/run.mjs [--browsers=chromium,edge,vivaldi] [--baseline]
-// --baseline runs WITHOUT the extension to prove each test case really launches an app.
-import { chromium, devices } from 'playwright';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { start, CASES } from './server.mjs';
+// Real-browser tests with an Android oracle.
+//
+// Desktop Chromium can't open Android apps, so each case records the navigations the
+// browser really makes (CDP) and replays them through test/lib/android-model.mjs, a model
+// of Chrome-on-Android's ExternalNavigationHandler. That tells us whether a phone would
+// have opened an app without asking.
+//
+// Every case starts the way you browse: you are on a page and TAP a link to the case page
+// (a fresh, tap-started navigation chain). That matters: Android lets any redirect in the
+// 15 s after a tap open an app, which the old tests never exercised.
+//
+//   node test/run.mjs                 with the extension (must never open an app unasked)
+//   node test/run.mjs --baseline      without it (shows each case really opens an app)
+//   node test/run.mjs --only=applink  run matching cases;  --browser=edge|vivaldi|<exe>;  --headed;  -v
+import { launch, sleep, tapAt as tapAtB, tapAction as tapActionB } from './lib/cdp.mjs';
+import { simulate, makeApps, describe as desc } from './lib/android-model.mjs';
+import { start, u, APP_HOSTS, KNOWN_APP_DOMAINS } from './server.mjs';
 
-const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension');
-const argv = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, '').split('=')).map(([k, v]) => [k, v ?? true]));
+const argv = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--?/, '').split('=')).map(([k, v]) => [k, v ?? true]));
 const BASELINE = !!argv.baseline;
-const BROWSERS = {
-  chromium: process.env.CHROME || undefined,
-  edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  vivaldi: path.join(process.env.LOCALAPPDATA || '', 'Vivaldi\\Application\\vivaldi.exe'),
-};
-const WEB = /^(https?|about|data|blob|chrome-extension|chrome|edge|vivaldi|devtools|ws|wss):/i;
-const phone = devices['Pixel 7'];
+const VERBOSE = !!argv.v;
+const isApp = makeApps(APP_HOSTS);
 
-// Vivaldi doesn't speak Playwright's --remote-debugging-pipe: start it with a port and attach.
-async function launchOverCdp(exe, dir, args) {
-  const { spawn } = await import('node:child_process');
-  const port = 9300 + Math.floor(Math.random() * 500);
-  const proc = spawn(exe, [`--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, ...args, 'about:blank'], { stdio: 'ignore' });
-  let browser;
-  for (let i = 0; i < 60 && !browser; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null);
+// Extension settings used by the tests (anything unspecified = extension defaults)
+const TEST_SETTINGS = { enabled: true, mode: 'ask', allowSites: [], appChoices: {}, appDomains: KNOWN_APP_DOMAINS };
+
+/*
+ * Case fields
+ *   path      page on site.test reached by tapping a link (default /case/<id>)
+ *   from      host of the page with that link (default site.test, i.e. same-site)
+ *   tap       tap #t on the case page as well
+ *   base      what Android does WITHOUT the extension: 'app' | 'browser-prompt' | 'none'
+ *   prompt    what the extension must show: 'scheme' | 'app' | 'landing' | 'ask' | null
+ *   lands     regex: some tab must end on this URL (in the browser)
+ *   allowed   the app opening is fine (e.g. mailto: you tapped)
+ *   act       after the prompt, tap this button: 'open' | 'stay' | 'remember+open' | 'back'
+ *   then      after act: { app: true } (app must open now) | { lands }
+ *   settings  extension settings for this case
+ */
+const srv = await start(); // before CASES: u() needs the port
+const CASES = [
+  // custom schemes fired by the page right after you arrive
+  ['location-href', { base: 'app', prompt: 'scheme' }],
+  ['location-replace', { base: 'app', prompt: 'scheme' }],
+  ['location-assign', { base: 'app', prompt: 'scheme' }],
+  ['window-location', { base: 'app', prompt: 'scheme' }],
+  ['top-location', { base: 'app', prompt: 'scheme' }],
+  ['meta-refresh', { base: 'app', prompt: 'scheme' }],
+  ['form-submit', { base: 'app', prompt: 'scheme' }],
+  ['synthetic-click', { base: 'app', prompt: 'scheme' }],
+  ['delayed-redirect', { base: 'app', prompt: 'scheme', wait: 2500 }],
+  ['mailto-auto', { base: 'app', prompt: 'scheme' }],
+  ['iframe-src', { base: 'none', prompt: 'scheme' }],
+  ['iframe-static', { base: 'none', prompt: 'scheme' }],
+  ['xorigin-iframe', { path: '/xframe', base: 'none', prompt: 'scheme' }],
+  ['http-redirect', { path: '/r302?to=' + encodeURIComponent('market://details?id=redirected'), base: 'app', prompt: 'ask' }],
+  ['http-redirect-chain', { path: '/r302?to=' + encodeURIComponent('/r302?to=' + encodeURIComponent('intent://x#Intent;scheme=foo;end')), base: 'app', prompt: 'ask' }],
+  // custom schemes on tap
+  ['click-intent', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['click-blank', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['click-js', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['click-span-in-a', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['click-iframe', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['click-window-open', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['click-form-blank', { tap: true, base: 'app', prompt: 'scheme' }],
+  ['mailto-tap', { tap: true, base: 'app', prompt: null, allowed: true }],
+  // https App Links
+  ['applink-tap', { tap: true, base: 'app', prompt: 'app' }],
+  ['applink-tap-unknown', { tap: true, base: 'app', prompt: null, lands: /other-app\.test(:\d+)?\/item\/1/ }],
+  ['applink-blank', { tap: true, base: 'app', prompt: 'app' }],
+  ['applink-js-tap', { tap: true, base: 'app', prompt: 'app' }],
+  ['applink-auto', { base: 'app', prompt: 'app' }],
+  ['applink-auto-unknown', { base: 'app', prompt: null, lands: /other-app\.test(:\d+)?\/item\/auto/ }],
+  ['applink-302-same', { tap: true, base: 'app', prompt: 'ask' }],
+  ['applink-302-same-unknown', { tap: true, base: 'app', prompt: null, lands: /other-app\.test(:\d+)?\/item\/302/ }],
+  ['applink-shortener', { tap: true, base: 'app', prompt: 'landing', lands: /app\.test(:\d+)?\/watch\?v=short/ }],  ['applink-short-js', { tap: true, base: 'app', prompt: 'app', wait: 2000 }],
+  ['applink-post', { tap: true, base: 'none', prompt: null, lands: /app\.test(:\d+)?\/post/ }],
+  ['google-result', { from: 'www.google.test', path: null, google: u('app.test', '/watch?v=google'), base: 'app', prompt: 'app' }],
+  ['entry-crosssite', { from: 'web.test', path: null, direct: u('app.test', '/watch?v=entry'), base: 'app', prompt: 'app' }],
+  ['interstitial', { tap: true, base: 'app', prompt: 'scheme' }],
+  // ordinary navigation must keep working, with no prompt
+  ['normal-link', { tap: true, base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=link/ }],
+  ['normal-redirect', { base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=script/ }],
+  ['normal-302', { tap: true, base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=302/ }],
+  ['crosssite-web', { tap: true, base: 'none', prompt: null, lands: /web\.test.*\/ok\?v=cross/ }],
+  ['hash-link', { tap: true, base: 'none', prompt: null, lands: /#section$/ }],
+  ['spa-intercept', { tap: true, base: 'none', prompt: null, lands: /\/spa\/next$/, title: 'spa-ok' }],
+  ['same-host-app', { from: 'app.test', path: null, direct: u('app.test', '/watch?v=samehost'), base: 'none', prompt: null, lands: /app\.test.*samehost/ }],
+  // answering the prompt
+  ['scheme-open', { path: '/case/location-href', base: 'app', prompt: 'scheme', act: 'open', then: { app: true } }],
+  ['scheme-stay', { path: '/case/location-href', base: 'app', prompt: 'scheme', act: 'stay', then: { lands: /web\.test.*\/fallback/ } }],
+  ['interstitial-stay', { path: '/case/interstitial', tap: true, base: 'app', prompt: 'scheme', act: 'stay', then: { lands: /app\.test(:\d+)?\/store\/apps/ } }],
+  ['applink-open', { path: '/case/applink-tap', tap: true, base: 'app', prompt: 'app', act: 'open', then: { app: true } }],
+  ['applink-stay', { path: '/case/applink-tap', tap: true, base: 'app', prompt: 'app', act: 'stay', then: { lands: /app\.test(:\d+)?\/watch\?v=tap/ } }],
+  ['applink-remember', { path: '/case/applink-tap', tap: true, base: 'app', prompt: 'app', act: 'remember+open', then: { app: true }, again: { app: true } }],
+  ['ask-open', { path: '/r302?to=' + encodeURIComponent('market://details?id=redirected'), base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
+  ['ask-app-open', { path: '/case/applink-302-same', tap: true, base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
+  ['ask-app-stay', { path: '/case/applink-302-same', tap: true, base: 'app', prompt: 'ask', act: 'stay', then: { lands: /app\.test(:\d+)?\/watch\?v=302/ } }],
+  ['landing-open', { path: '/case/applink-shortener', tap: true, base: 'app', prompt: 'landing', act: 'open', then: { app: true } }],
+  // settings
+  ['allow-listed-site', { path: '/case/location-href', base: 'app', prompt: null, allowed: true, settings: { allowSites: ['site.test'] } }],
+  ['protection-off', { path: '/case/applink-auto', base: 'app', prompt: null, allowed: true, settings: { enabled: false } }],
+  ['block-mode', { path: '/case/applink-tap', tap: true, base: 'app', prompt: null, lands: /app\.test(:\d+)?\/watch\?v=tap/, settings: { mode: 'silent' } }],
+];
+
+const b = await launch({ browser: argv.browser || 'chromium', withExtension: !BASELINE, headless: !argv.headed });
+console.log(`\n## ${b.version} ${BASELINE ? '(baseline: NO extension)' : '(with extension)'}\n`);
+
+const evalIn = async (s, expr) => (await b.cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, s).catch(() => ({ result: {} }))).result?.value;
+const mainTab = () => [...b.tabs.values()].find((t) => !t.openerId) || [...b.tabs.values()][0];
+
+const tapAt = (s, x, y) => tapAtB(b, s, x, y);
+const tapAction = (s, act) => tapActionB(b, s, act);
+async function tapSelector(s, sel) {
+  for (let i = 0; i < 30; i++) {
+    const r = await evalIn(s, `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({block:'center'}); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    if (r) { await tapAt(s, r.x, r.y); return true; }
+    await sleep(100);
   }
-  if (!browser) { proc.kill(); throw new Error('CDP connect failed'); }
-  const ctx = browser.contexts()[0];
-  const close = ctx.close.bind(ctx);
-  ctx.close = async () => { await browser.close().catch(() => {}); proc.kill(); await close().catch(() => {}); };
-  ctx.browser = () => browser;
-  return ctx;
+  return false;
+}
+// Which prompt is visible? Looks at every tab.
+async function promptState() {
+  for (const t of b.tabs.values()) {
+    if (b.ext && t.url.startsWith(b.ext.origin + '/ask.html')) return { kind: 'ask', tab: t };
+    const k = await evalIn(t.sessionId, `(() => { const h = document.querySelector('stop-deep-linking'); return h && h.style.display !== 'none' && h.getBoundingClientRect().height > 0 ? (h.dataset.kind || 'scheme') : null; })()`);
+    if (k) return { kind: k === 'landing' ? 'landing' : k, tab: t };
+  }
+  return { kind: null };
+}
+async function resetTabs() {
+  const m = mainTab();
+  for (const t of [...b.tabs.values()]) if (t !== m) await b.cdp.send('Target.closeTarget', { targetId: t.targetId }).catch(() => {});
+  await b.cdp.send('Page.navigate', { url: 'about:blank' }, m.sessionId).catch(() => {});
+  await sleep(150);
+  return m;
+}
+async function setSettings(extra = {}) {
+  if (!b.ext) return;
+  await b.ext.eval(`chrome.storage.local.set(${JSON.stringify({ ...TEST_SETTINGS, ...extra })})`);
+  await sleep(150);
 }
 
-export async function launch(name, { withExtension = true } = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'sdl-'));
-  const args = withExtension ? [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`] : [];
-  if (name === 'vivaldi') {
-    const ctx = await launchOverCdp(BROWSERS[name], dir, [...args, '--no-first-run', '--no-default-browser-check']);
-    // mobile emulation per page
-    const orig = ctx.newPage.bind(ctx);
-    ctx.newPage = async () => {
-      const p = await orig();
-      const s = await ctx.newCDPSession(p);
-      await s.send('Emulation.setDeviceMetricsOverride', { ...phone.viewport, deviceScaleFactor: phone.deviceScaleFactor, mobile: true });
-      await s.send('Emulation.setUserAgentOverride', { userAgent: phone.userAgent });
-      await s.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-      return p;
-    };
-    let sw = null;
-    if (withExtension) {
-      for (let i = 0; i < 20 && !sw; i++) {
-        sw = ctx.serviceWorkers().find((w) => w.url().includes('background.js')) || null;
-        if (!sw) await new Promise((r) => setTimeout(r, 500));
-      }
-    }
-    const attempts = [];
-    ctx.on('request', (r) => { if (!WEB.test(r.url())) attempts.push(r.url()); });
-    return { ctx, sw, attempts, close: async () => { await ctx.close(); await new Promise((r) => setTimeout(r, 1000)); rmSync(dir, { recursive: true, force: true }); } };
-  }
-  const ctx = await chromium.launchPersistentContext(dir, {
-    headless: false,
-    executablePath: BROWSERS[name],
-    args: [...args, '--no-first-run', '--no-default-browser-check'],
-    viewport: phone.viewport, userAgent: phone.userAgent, deviceScaleFactor: phone.deviceScaleFactor,
-    isMobile: true, hasTouch: true,
-  });
-  let sw = null;
-  if (withExtension) {
-    sw = ctx.serviceWorkers().find((w) => w.url().startsWith('chrome-extension://')) ||
-      await ctx.waitForEvent('serviceworker', { timeout: 10000 }).catch(() => null);
-  }
-  const attempts = [];
-  ctx.on('request', (r) => { if (!WEB.test(r.url())) attempts.push(r.url()); });
-  return { ctx, sw, attempts, close: async () => { await ctx.close(); rmSync(dir, { recursive: true, force: true }); } };
-}
+async function runCase(id, c) {
+  await setSettings(c.settings);
+  const tab = await resetTabs();
+  b.nav.clear();
+  const from = c.from || 'site.test';
+  const target = c.direct || (c.path === null ? null : u('site.test', c.path || '/case/' + id));
+  const entry = c.google ? u(from, '/search?to=' + encodeURIComponent(c.google)) : u(from, '/from?to=' + encodeURIComponent(target));
+  await b.cdp.send('Page.navigate', { url: entry }, tab.sessionId).catch(() => {});
+  await sleep(500);
+  await tapSelector(tab.sessionId, '#t'); // tap the link that brings you to the case
+  await sleep(900);
+  if (c.tap) { await tapSelector(mainTab().sessionId, '#t'); }
+  await sleep(c.wait || 1300);
 
-export const extLog = async (sw) => (sw ? (await sw.evaluate(() => chrome.storage.session.get('log'))).log || [] : []);
-export const setSettings = (sw, s) => sw.evaluate((s) => chrome.storage.local.set(s), s);
+  const notes = [];
+  let ok = true;
+  const fail = (m) => { ok = false; notes.push('✗ ' + m); };
+  const before = simulate(b.nav.records, isApp);
+  const launched = before.filter((r) => r.outcome === 'app');
+  const asked = before.filter((r) => r.outcome === 'browser-prompt');
 
-// App-link cases: was the destination loaded by the browser (re-routed: no Referer,
-// no renderer navigation) or by the page itself?
-async function runAppLinkCase(b, base, otherBase, id, c) {
-  const dest = (c.route || c.native).replace('OTHER', otherBase);
-  const destAbs = dest.startsWith('/') || dest.startsWith('#') ? null : dest;
-  const reqs = [];
-  const onReq = (r) => { if (r.isNavigationRequest() && (destAbs ? r.url() === destAbs : r.url().endsWith(dest))) reqs.push(r); };
-  b.ctx.on('request', onReq);
-  const pages = [];
-  const onPage = (p) => pages.push(p);
-  b.ctx.on('page', onPage);
-  let start = `${base}/case/${id}`;
-  if (c.fakeOrigin) {
-    // serve the case from the real site's origin (google.com, bing.com) so its click-tracker URL format is tested
-    start = c.fakeOrigin + '/case-' + id;
-    const b64 = Buffer.from(dest).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    await b.ctx.route(start, (r) => r.fulfill({ contentType: 'text/html', body: CASES[id].html.replaceAll('OTHER', otherBase).replace('BING64', 'a1' + b64) }));
-  }
-  const page = await b.ctx.newPage();
-  pages.length = 0;
-  await page.goto(start, { waitUntil: 'domcontentloaded' }).catch(() => {});
-  await page.waitForTimeout(500);
-  if (c.click) await page.tap(c.click, { timeout: 3000 }).catch(() => page.click(c.click, { timeout: 3000 }).catch(() => {}));
-  await page.waitForTimeout(1500);
-  b.ctx.off('request', onReq);
-  b.ctx.off('page', onPage);
-  if (c.fakeOrigin) await b.ctx.unroute(start);
-  const all = [page, ...pages];
-  const landed = all.find((p) => (destAbs ? p.url() === destAbs : p.url().endsWith(dest)));
-  const reached = c.title ? (await page.title()) === c.title : !!landed;
-  // a page-initiated navigation carries a referrer; a browser-initiated load does not
-  const referrer = landed && !c.title && !dest.startsWith('#') ? await landed.evaluate(() => document.referrer).catch(() => null) : null;
-  const req = referrer !== null ? reqs[0] || {} : null;
-  const byBrowser = referrer === '';
-  for (const p of all) await p.close().catch(() => {});
-  let pass, note;
-  if (BASELINE) { pass = reached; note = `reached=${reached} loadedBy=${req ? (byBrowser ? 'browser' : 'page') : 'n/a'}`; }
-  else if (c.route) { pass = reached && byBrowser && (!c.newTab || pages.length === 1); note = `reached=${reached} loadedBy=${byBrowser ? 'browser (app-link safe)' : 'PAGE (app could open)'}${c.newTab ? ` tabs=${pages.length}` : ''}`; }
-  else { pass = reached && (!req || !byBrowser); note = `reached=${reached} left to page${req && byBrowser ? ' — WRONGLY re-routed' : ''}`; }
-  return { id, pass, note };
-}
-
-async function runCase(b, base, id, c) {
-  if (c.route || c.native) return runAppLinkCase(b, base, base.replace('127.0.0.1', 'localhost').replace(/:\d+$/, ':' + b.port2), id, c);
-  const before = (await extLog(b.sw)).length;
-  b.attempts.length = 0;
-  const page = await b.ctx.newPage();
-  const popups = [];
-  const onPage = (p) => popups.push(p);
-  b.ctx.on('page', onPage);
-  await page.goto(`${base}/case/${id}`, { waitUntil: 'commit' }).catch(() => {});
-  await page.waitForLoadState('domcontentloaded').catch(() => {});
-  if (c.click) { await page.waitForTimeout(300); await page.tap(c.click, { timeout: 3000 }).catch(() => page.click(c.click, { timeout: 3000 }).catch(() => {})); }
-  await page.waitForTimeout(id === 'delayed-redirect' ? 2600 : 1500);
-
-  const launched = c.expect ? b.attempts.some((u) => u.includes(c.expect)) : false;
-  const logged = (await extLog(b.sw)).slice(0, (await extLog(b.sw)).length - before);
-  const url = page.url();
-  const navigated = c.navigatesTo ? url.includes(c.navigatesTo) : null;
-  const promptShown = await page.evaluate(() => !!document.querySelector('stop-deep-linking')).catch(() => false);
-  b.ctx.off('page', onPage);
-  for (const p of popups) await p.close().catch(() => {});
-  await page.close().catch(() => {});
-
-  let pass, note;
   if (BASELINE) {
-    pass = c.allowed ? (c.navigatesTo ? navigated : launched) : launched;
-    note = launched ? 'app launch attempted' : c.navigatesTo ? (navigated ? 'navigated' : 'did not navigate') : 'browser itself did not attempt launch';
-  } else if (c.allowed) {
-    pass = c.navigatesTo ? navigated && logged.length === 0 : launched && logged.length === 0;
-    note = c.navigatesTo ? `navigated=${navigated}` : `allowed=${launched}`;
-  } else {
-    const blockedPage = url.includes('/blocked.html');
-    pass = !launched && (logged.length > 0 || blockedPage);
-    note = launched ? 'LEAKED: ' + b.attempts.find((u) => u.includes(c.expect)) : `blocked via ${logged.map((l) => l.vector).join(',') || 'redirect page'}${promptShown ? ' +prompt' : ''}${popups.length ? ` popups=${popups.length}` : ''}`;
+    const got = launched.length ? 'app' : asked.length ? 'browser-prompt' : 'none';
+    if (got !== c.base) fail(`expected ${c.base} without the extension, got ${got}`);
+    notes.push(launched.length ? 'app opens: ' + desc(launched[0]) + ` (${launched[0].why})` : asked.length ? 'browser asks: ' + desc(asked[0]) : 'nothing opens');
+    if (VERBOSE) for (const r of before) notes.push('   ' + desc(r) + (r.outcome ? ` => ${r.outcome}` : ''));
+    return { id, ok, notes };
   }
-  return { id, pass, note };
+
+  // with the extension
+  if (!c.allowed) {
+    if (launched.length) fail('APP OPENED WITHOUT ASKING: ' + desc(launched[0]) + ` (${launched[0].why})`);
+    if (asked.length) notes.push('(browser would show its own prompt: ' + desc(asked[0]) + ')');
+  } else if (!launched.length && !asked.length) fail('app was expected to open (allowed) but did not');
+  const p = await promptState();
+  if ((p.kind || null) !== (c.prompt || null)) fail(`prompt: expected ${c.prompt || 'none'}, got ${p.kind || 'none'}`);
+  else if (p.kind) notes.push(`${p.kind} prompt shown`);
+  const urls = () => [...b.tabs.values()].map((t) => t.url);
+  if (c.lands) {
+    await sleep(300);
+    if (!urls().some((x) => c.lands.test(x))) fail(`expected to land on ${c.lands}, tabs: ${urls().join(' | ')}`);
+    else notes.push('landed in browser');
+  }
+  if (c.title) {
+    const t = await evalIn(mainTab().sessionId, 'document.title');
+    if (t !== c.title) fail(`title ${t}`);
+  }
+
+  if (c.act && p.kind) {
+    const n = b.nav.records.length;
+    const s = p.tab.sessionId;
+    if (c.act === 'remember+open') { if (!(await tapAction(s, 'remember'))) fail('no remember toggle'); await sleep(100); }
+    const act = c.act.replace('remember+', '');
+    if (!(await tapAction(s, act))) fail(`no "${act}" button`);
+    await sleep(1500);
+    const after = simulate(b.nav.records, isApp).slice(n);
+    const opened = after.filter((r) => r.outcome === 'app');
+    if (c.then.app) { if (!opened.length) fail(`"${act}" did not open the app`); else notes.push(`"${act}" opened the app`); }
+    else if (opened.length) fail(`"${act}" opened the app: ${desc(opened[0])}`);
+    if (c.then.lands) {
+      if (!urls().some((x) => c.then.lands.test(x))) fail(`after "${act}" expected ${c.then.lands}, tabs: ${urls().join(' | ')}`);
+      else notes.push(`"${act}" stayed in browser`);
+    }
+    if (c.again) {
+      // same flow again: the remembered choice must apply without a prompt
+      const t2 = await resetTabs();
+      b.nav.clear();
+      await b.cdp.send('Page.navigate', { url: entry }, t2.sessionId).catch(() => {});
+      await sleep(500);
+      await tapSelector(t2.sessionId, '#t'); await sleep(900);
+      if (c.tap) await tapSelector(mainTab().sessionId, '#t');
+      await sleep(1300);
+      const again = simulate(b.nav.records, isApp).filter((r) => r.outcome === 'app');
+      const p2 = await promptState();
+      if (p2.kind) fail(`asked again although remembered (${p2.kind})`);
+      if (c.again.app && !again.length) fail('remembered "open in app" did not open the app');
+      else notes.push('remembered');
+    }
+  } else if (c.act) fail('nothing to answer');
+  if (VERBOSE || !ok) for (const r of simulate(b.nav.records, isApp)) notes.push('   ' + desc(r) + (r.outcome ? ` => ${r.outcome}` : ''));
+  return { id, ok, notes };
 }
 
-// "Ask" prompt interaction: tap Open in browser / Open app / Always allow inside the closed shadow root.
-async function promptFlows(b, base) {
-  const out = [];
-  const btn = async (page, label) => {
-    // closed shadow DOM is invisible to the page (and to Playwright selectors), so tap by position
-    // card: max 520px wide, 12px side margin, 16px padding; 3 equal buttons, 8px gaps
-    const box = await page.locator('stop-deep-linking').boundingBox();
-    const vw = phone.viewport.width, cw = Math.min(520, vw - 24), left = (vw - cw) / 2 + 16;
-    const bw = (cw - 32 - 16) / 3, i = ['allow', 'web', 'open'].indexOf(label);
-    await page.screenshot({ path: `test/out/prompt-${label}.png` });
-    await page.touchscreen.tap(left + i * (bw + 8) + bw / 2, box.y + box.height - 12 - 14 - 22);
-  };
-  for (const [label, check] of [
-    ['web', (p) => p.url().startsWith('https://example.com/fallback')],
-    ['open', () => b.attempts.some((u) => u.startsWith('intent://scan'))],
-  ]) {
-    b.attempts.length = 0;
-    const page = await b.ctx.newPage();
-    await page.goto(`${base}/case/location-href`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(500);
-    const shown = await page.locator('stop-deep-linking').isVisible().catch(() => false);
-    if (shown) await btn(page, label);
-    await page.waitForTimeout(1500);
-    out.push({ id: `prompt:${label}`, pass: shown && check(page), note: shown ? `after tap url=${page.url().slice(0, 60)} attempts=${b.attempts.length}` : 'prompt not shown' });
-    await page.close();
-  }
-  // allow-list: site allowed -> location-href goes through
-  await setSettings(b.sw, { allowSites: ['127.0.0.1'] });
-  b.attempts.length = 0;
-  const page = await b.ctx.newPage();
-  await page.goto(`${base}/case/location-href`, { waitUntil: 'commit' }).catch(() => {});
-  await page.waitForTimeout(1500);
-  out.push({ id: 'allowlisted-site', pass: b.attempts.some((u) => u.startsWith('intent://scan')), note: 'site on allow-list may open apps' });
-  await page.close();
-  await setSettings(b.sw, { allowSites: [], enabled: false });
-  b.attempts.length = 0;
-  const p2 = await b.ctx.newPage();
-  await p2.goto(`${base}/case/location-replace`, { waitUntil: 'commit' }).catch(() => {});
-  await p2.waitForTimeout(1500);
-  out.push({ id: 'disabled-toggle', pass: b.attempts.some((u) => u.startsWith('market://')), note: 'protection off -> passes through' });
-  await p2.close();
-  await setSettings(b.sw, { enabled: true });
-  return out;
+let failed = 0, total = 0;
+for (const [id, c] of CASES) {
+  if (argv.only && !String(argv.only).split(',').some((o) => id.includes(o))) continue;
+  if (BASELINE && (c.act || c.settings)) continue;
+  total++;
+  let r;
+  try { r = await runCase(id, c); } catch (e) { r = { id, ok: false, notes: ['✗ ' + e.message] }; }
+  if (!r.ok) failed++;
+  console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${id.padEnd(26)} ${r.notes[0] || ''}`);
+  for (const n of r.notes.slice(1)) console.log(`      ${''.padEnd(26)} ${n}`);
 }
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { mkdirSync } = await import('node:fs');
-  mkdirSync('test/out', { recursive: true });
-  const srv = await start();
-  const base = `http://127.0.0.1:${srv.port}`;
-  const names = String(argv.browsers || 'chromium').split(',');
-  let failed = 0;
-  for (const name of names) {
-    let b;
-    try { b = await launch(name, { withExtension: !BASELINE }); } catch (e) { console.log(`\n## ${name}: could not launch (${e.message.split('\n')[0]})`); failed++; continue; }
-    const version = b.ctx.browser()?.version() ?? '';
-    console.log(`\n## ${name} ${version} ${BASELINE ? '(baseline, NO extension)' : ''}`);
-    if (!BASELINE && !b.sw) { console.log('   extension did not load (browser ignores --load-extension)'); failed++; await b.close(); continue; }
-    b.port2 = srv.port2;
-    const results = [];
-    for (const [id, c] of Object.entries(CASES)) if (!c.internal) results.push(await runCase(b, base, id, c));
-    if (!BASELINE) results.push(...await promptFlows(b, base));
-    for (const r of results) console.log(`${r.pass ? 'PASS' : 'FAIL'}  ${r.id.padEnd(20)} ${r.note}`);
-    const f = results.filter((r) => !r.pass).length;
-    failed += f;
-    console.log(`-- ${results.length - f}/${results.length} passed`);
-    await b.close();
-  }
-  srv.close();
-  process.exit(failed ? 1 : 0);
-}
+console.log(`\n-- ${total - failed}/${total} passed`);
+await b.close();
+srv.close();
+process.exit(failed ? 1 : 0);

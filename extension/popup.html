@@ -56,30 +56,32 @@
 
   <h2>Options</h2>
   <div class="row">
-    <div>Keep web links in the browser<small>Stops youtube.com, reddit.com … links (e.g. in Google results) from opening their app</small></div>
+    <div>Web links with an app<small>Links to youtube.com, play.google.com, instagram.com … (list below): ask first. Other sites always stay in the browser.</small></div>
     <label class="switch"><input type="checkbox" id="appLinks"><span></span></label>
   </div>
   <div class="row">
-    <div>Method<small>If apps still open, try the other one (see Test page)</small></div>
-    <select id="routeVia"><option value="tab">Browser load</option><option value="bounce">Bounce page</option></select>
-  </div>
-  <div class="row">
-    <div>Allow mailto:, tel:, sms: when tapped<small>Still blocked if a page fires them without a tap</small></div>
+    <div>Allow mailto:, tel:, sms: when tapped<small>Still asked if a page fires them without a tap</small></div>
     <label class="switch"><input type="checkbox" id="gestureSchemes"><span></span></label>
   </div>
   <div class="row">
-    <div>Block HTTP redirects to apps<small>Catches links that bounce through a server to market://, intent:// …</small></div>
+    <div>Catch HTTP redirects to apps<small>Links that go through a server to market://, intent:// … ask first</small></div>
     <label class="switch"><input type="checkbox" id="blockRedirects"><span></span></label>
   </div>
 
   <h2>Sites allowed to open apps</h2>
   <div id="allowList"></div>
 
-  <h2>Recently blocked</h2>
+  <h2>Remembered choices</h2>
+  <div id="choiceList"></div>
+
+  <h2>Sites with apps (ask before opening)</h2>
+  <textarea id="appDomains" spellcheck="false" aria-label="One site per line"></textarea>
+  <div class="btns" style="margin-top:6px"><button id="resetDomains">Reset to defaults</button><button id="saveDomains" class="primary">Save list</button></div>
+
+  <h2>Recently caught</h2>
   <ul id="log"></ul>
 
-  <p style="margin-top:16px"><a href="diag.html" target="_blank">Test page: check which method works on this phone →</a></p>
-
+  <script src="src/common.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

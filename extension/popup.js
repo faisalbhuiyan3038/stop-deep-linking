@@ -1,42 +1,43 @@
-const DEFAULTS = { enabled: true, mode: 'ask', allowSites: [], gestureSchemes: true, blockRedirects: true, appLinks: true, routeVia: 'tab' };
 const HELP = {
-  ask: 'Shows a prompt: Open app, Open in browser, or Always allow here.',
-  block: 'Blocks and shows a short notice you can tap to open the app anyway.',
-  silent: 'Blocks without any notice. Check this list to see what was stopped.',
+  ask: 'Asks every time: Open app, or Stay in browser.',
+  block: 'Never opens apps; shows a short notice you can tap to open the app anyway.',
+  silent: 'Never opens apps and shows nothing. Check "Recently caught" to see what was stopped.',
 };
 const $ = (id) => document.getElementById(id);
 let currentHost = null;
 
-async function render() {
-  const s = await chrome.storage.local.get(DEFAULTS);
-  $('enabled').checked = s.enabled;
-  $('gestureSchemes').checked = s.gestureSchemes;
-  $('blockRedirects').checked = s.blockRedirects;
-  $('appLinks').checked = s.appLinks;
-  $('routeVia').value = s.routeVia;
-  document.querySelector(`input[name=mode][value=${s.mode}]`).checked = true;
-  $('modeHelp').textContent = HELP[s.mode];
-  $('siteAllow').checked = !!currentHost && s.allowSites.includes(currentHost);
-
-  const al = $('allowList');
-  al.textContent = '';
-  if (!s.allowSites.length) al.innerHTML = '<p class="empty">None — every site is blocked.</p>';
-  for (const h of s.allowSites) {
+function chips(el, items, empty, onRemove) {
+  el.textContent = '';
+  if (!items.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = empty; el.append(p); }
+  for (const [label, key] of items) {
     const c = document.createElement('span');
     c.className = 'chip';
-    c.textContent = h;
+    c.textContent = label;
     const x = document.createElement('button');
     x.textContent = '✕';
     x.title = 'Remove';
-    x.onclick = () => chrome.storage.local.set({ allowSites: s.allowSites.filter((v) => v !== h) });
+    x.onclick = () => onRemove(key);
     c.append(x);
-    al.append(c);
+    el.append(c);
   }
+}
+
+async function render() {
+  const s = await chrome.storage.local.get(SDL.DEFAULTS);
+  for (const id of ['enabled', 'gestureSchemes', 'blockRedirects', 'appLinks']) $(id).checked = s[id];
+  document.querySelector(`input[name=mode][value=${s.mode}]`).checked = true;
+  $('modeHelp').textContent = HELP[s.mode];
+  $('siteAllow').checked = !!currentHost && s.allowSites.includes(currentHost);
+  chips($('allowList'), s.allowSites.map((h) => [h, h]), 'None.', (h) => chrome.storage.local.set({ allowSites: s.allowSites.filter((v) => v !== h) }));
+  chips($('choiceList'), Object.entries(s.appChoices).map(([d, v]) => [`${d}: ${v === 'app' ? 'open in app' : 'stay in browser'}`, d]), 'None.', (d) => {
+    const c = { ...s.appChoices }; delete c[d]; chrome.storage.local.set({ appChoices: c });
+  });
+  if (document.activeElement !== $('appDomains')) $('appDomains').value = SDL.appDomains(s).join('\n');
 
   const { log = [] } = await chrome.storage.session.get('log');
   const ul = $('log');
   ul.textContent = '';
-  if (!log.length) ul.innerHTML = '<li class="empty">Nothing blocked yet.</li>';
+  if (!log.length) ul.innerHTML = '<li class="empty">Nothing yet.</li>';
   for (const e of log.slice(0, 20)) {
     const li = document.createElement('li');
     const u = document.createElement('div');
@@ -60,15 +61,19 @@ async function render() {
   render();
 })();
 
-$('routeVia').onchange = (e) => chrome.storage.local.set({ routeVia: e.target.value });
 for (const id of ['enabled', 'gestureSchemes', 'blockRedirects', 'appLinks']) {
   $(id).onchange = (e) => chrome.storage.local.set({ [id]: e.target.checked });
 }
 document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = () => chrome.storage.local.set({ mode: r.value })));
 $('siteAllow').onchange = async (e) => {
-  const { allowSites } = await chrome.storage.local.get(DEFAULTS);
+  const { allowSites } = await chrome.storage.local.get(SDL.DEFAULTS);
   const set = new Set(allowSites);
   e.target.checked ? set.add(currentHost) : set.delete(currentHost);
   chrome.storage.local.set({ allowSites: [...set] });
 };
+$('saveDomains').onclick = () => {
+  const list = $('appDomains').value.split(/[\s,]+/).map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, '')).filter(Boolean);
+  chrome.storage.local.set({ appDomains: [...new Set(list)] });
+};
+$('resetDomains').onclick = () => { $('appDomains').blur(); chrome.storage.local.set({ appDomains: null }); };
 chrome.storage.onChanged.addListener(render);

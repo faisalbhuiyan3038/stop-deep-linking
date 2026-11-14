@@ -5,6 +5,8 @@
     "scripts":  {
                     "icons":  "node tools/make-icons.mjs",
                     "test":  "node test/run.mjs",
+                    "test:baseline":  "node test/run.mjs --baseline",
+                    "test:real":  "node test/real-sites.mjs",
                     "pack":  "node tools/pack.mjs"
                 },
     "devDependencies":  {

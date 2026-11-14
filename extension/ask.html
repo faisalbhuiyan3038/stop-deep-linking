@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open in app?</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body class="page">
+  <main class="card" id="card" hidden>
+    <h1 id="what">Open in app?</h1>
+    <p id="why" class="muted"></p>
+    <p class="mono" id="url">—</p>
+    <label class="remember"><input type="checkbox" id="remember" data-act="remember"><span id="rememberLabel"></span></label>
+    <div class="btns">
+      <button id="stay" data-act="stay">Stay in browser</button>
+      <button id="open" class="primary" data-act="open">Open app</button>
+    </div>
+  </main>
+  <script src="src/common.js"></script>
+  <script src="ask.js"></script>
+</body>
+</html>
