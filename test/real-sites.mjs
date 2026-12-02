@@ -1,17 +1,17 @@
 // Real sites, checked with the Android oracle (test/lib/android-model.mjs).
 // You arrive on each page by tapping a link (like from search results), then the test taps
-// the page's "open in app" style button. Apps assumed installed: every site in the
-// extension's default app list (YouTube, Play Store, Instagram ...) and any custom scheme.
+// the page's "open in app" style button. Apps assumed installed (the oracle's phone, not the
+// extension, which finds app sites from their assetlinks.json): the sites below and any
+// custom scheme.
 //   node test/real-sites.mjs [--baseline] [--only=vipshort] [--headed] [-v]
-import { readFileSync } from 'node:fs';
 import http from 'node:http';
-import { launch, sleep, EXT, tapAction } from './lib/cdp.mjs';
+import { launch, sleep, tapAction } from './lib/cdp.mjs';
 import { simulate, makeApps, describe as desc } from './lib/android-model.mjs';
 
 const argv = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--?/, '').split('=')).map(([k, v]) => [k, v ?? true]));
 const BASELINE = !!argv.baseline;
-const SDL = new Function(readFileSync(`${EXT}/src/common.js`, 'utf8') + ';return SDL')();
-const isApp = makeApps(SDL.DEFAULT_APP_DOMAINS.filter((d) => !d.includes('/')));
+const isApp = makeApps(['play.google.com', 'youtube.com', 'youtu.be', 'reddit.com', 'maps.app.goo.gl', 'aliexpress.com',
+  'pinterest.com', 'pin.it', 'instagram.com', 'facebook.com', 'x.com', 'twitter.com', 'tiktok.com', 'amazon.com', 'wa.me']);
 
 // [name, url, text of the thing to tap on the page (regex) or null]
 const SITES = [
@@ -36,7 +36,7 @@ await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const from = (to) => `http://search.test:${srv.address().port}/?to=${encodeURIComponent(to)}`;
 
 const b = await launch({ withExtension: !BASELINE, headless: !argv.headed });
-if (b.ext) await b.ext.eval(`chrome.storage.local.set({ mode: 'ask', appDomains: null, appChoices: {}, allowSites: [] })`);
+if (b.ext) await b.ext.eval(`chrome.storage.local.set({ mode: 'ask', appChoices: {}, schemeChoices: {}, notInstalled: {}, allowSites: [] })`);
 console.log(`\n## real sites, ${b.version} ${BASELINE ? '(baseline: NO extension)' : '(with extension)'}\n`);
 const evalIn = async (s, expr) => (await b.cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, s).catch(() => ({ result: {} }))).result?.value;
 const tap = async (s, x, y) => {

@@ -14,7 +14,10 @@
 //   node test/run.mjs --only=applink  run matching cases;  --browser=edge|vivaldi|<exe>;  --headed;  -v
 import { launch, sleep, tapAt as tapAtB, tapAction as tapActionB } from './lib/cdp.mjs';
 import { simulate, makeApps, describe as desc } from './lib/android-model.mjs';
-import { start, u, APP_HOSTS, KNOWN_APP_DOMAINS } from './server.mjs';
+import { start, u, APP_HOSTS } from './server.mjs';
+import { inSync } from '../tools/sync-common.mjs';
+
+if (!inSync()) { console.error('extension/src/common.main.js is out of date: run npm run sync'); process.exit(1); }
 
 const argv = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--?/, '').split('=')).map(([k, v]) => [k, v ?? true]));
 const BASELINE = !!argv.baseline;
@@ -22,7 +25,7 @@ const VERBOSE = !!argv.v;
 const isApp = makeApps(APP_HOSTS);
 
 // Extension settings used by the tests (anything unspecified = extension defaults)
-const TEST_SETTINGS = { enabled: true, mode: 'ask', allowSites: [], appChoices: {}, appDomains: KNOWN_APP_DOMAINS };
+const TEST_SETTINGS = { enabled: true, mode: 'ask', allowSites: [], appChoices: {}, schemeChoices: {}, notInstalled: {}, appHostsManual: [], neverAsk: [] };
 
 /*
  * Case fields
@@ -30,11 +33,14 @@ const TEST_SETTINGS = { enabled: true, mode: 'ask', allowSites: [], appChoices: 
  *   from      host of the page with that link (default site.test, i.e. same-site)
  *   tap       tap #t on the case page as well
  *   base      what Android does WITHOUT the extension: 'app' | 'browser-prompt' | 'none'
- *   prompt    what the extension must show: 'scheme' | 'app' | 'landing' | 'ask' | null
+ *   prompt    what the extension must show: 'scheme' | 'app' | 'ask' | null
+ *   tapFrame  tap the middle of iframe#f on the case page (a link inside a cross-origin frame)
+ *   native    regex: the navigation to this URL must be the page's own (no extension hop)
  *   lands     regex: some tab must end on this URL (in the browser)
  *   allowed   the app opening is fine (e.g. mailto: you tapped)
  *   act       after the prompt, tap this button: 'open' | 'stay' | 'remember+open' | 'back'
- *   then      after act: { app: true } (app must open now) | { lands }
+ *   then      after act: { app: true } (app must open now) | { lands } | { noPrompt: true } (not asked again)
+ *   fallback  after "open", play Android loading the intent's browser_fallback_url (app not installed)
  *   settings  extension settings for this case
  */
 const srv = await start(); // before CASES: u() needs the port
@@ -66,23 +72,37 @@ const CASES = [
   ['mailto-tap', { tap: true, base: 'app', prompt: null, allowed: true }],
   // https App Links
   ['applink-tap', { tap: true, base: 'app', prompt: 'app' }],
-  ['applink-tap-unknown', { tap: true, base: 'app', prompt: null, lands: /other-app\.test(:\d+)?\/item\/1/ }],
+  ['applink-tap-unknown', { tap: true, base: 'app', prompt: 'app' }],
   ['applink-blank', { tap: true, base: 'app', prompt: 'app' }],
   ['applink-js-tap', { tap: true, base: 'app', prompt: 'app' }],
   ['applink-auto', { base: 'app', prompt: 'app' }],
-  ['applink-auto-unknown', { base: 'app', prompt: null, lands: /other-app\.test(:\d+)?\/item\/auto/ }],
+  ['applink-auto-unknown', { base: 'app', prompt: 'app' }],
   ['applink-302-same', { tap: true, base: 'app', prompt: 'ask' }],
-  ['applink-302-same-unknown', { tap: true, base: 'app', prompt: null, lands: /other-app\.test(:\d+)?\/item\/302/ }],
-  ['applink-shortener', { tap: true, base: 'app', prompt: 'landing', lands: /app\.test(:\d+)?\/watch\?v=short/ }],  ['applink-short-js', { tap: true, base: 'app', prompt: 'app', wait: 2000 }],
+  ['applink-302-same-unknown', { tap: true, base: 'app', prompt: 'ask' }],
+  ['applink-shortener', { tap: true, base: 'app', prompt: 'ask' }],
+  ['applink-short-js', { tap: true, base: 'app', prompt: 'app', wait: 2000 }],
+  ['applink-3hop', { tap: true, base: 'app', prompt: 'ask', wait: 2500 }],
+  ['applink-window-open', { tap: true, base: 'app', prompt: 'app' }],
+  ['applink-wild', { tap: true, base: 'app', prompt: 'app' }],
+  ['applink-slow', { tap: true, base: 'none', prompt: null, lands: /slow\.test(:\d+)?\/item\/slow/, wait: 3000 }],
   ['applink-post', { tap: true, base: 'none', prompt: null, lands: /app\.test(:\d+)?\/post/ }],
-  ['google-result', { from: 'www.google.test', path: null, google: u('app.test', '/watch?v=google'), base: 'app', prompt: 'app' }],
+  ['google-tracker-unknown', { from: 'www.google.test', path: null, google: u('other-app.test', '/item/google'), base: 'app', prompt: 'ask' }],
+  // hidden tricks
+  // (window.open uses up the tap, so the popup's own navigation can't open an app unasked)
+  ['popup-drive', { tap: true, base: 'browser-prompt', prompt: null }],
+  ['popup-drive-applink', { tap: true, base: 'none', prompt: null }],
+  // blocked by the frame-src CSP (Chrome doesn't tell which app it was, so no prompt)
+  ['iframe-drive', { tap: true, base: 'app', prompt: null }],
+  ['xframe-top-link', { tapFrame: true, base: 'app', prompt: 'app' }],
+  ['xframe-top-intent', { tapFrame: true, base: 'app', prompt: 'scheme' }],
+  ['google-result', { from: 'www.google.test', path: null, google: u('app.test', '/watch?v=google'), base: 'app', prompt: 'ask' }],
   ['entry-crosssite', { from: 'web.test', path: null, direct: u('app.test', '/watch?v=entry'), base: 'app', prompt: 'app' }],
   ['interstitial', { tap: true, base: 'app', prompt: 'scheme' }],
   // ordinary navigation must keep working, with no prompt
   ['normal-link', { tap: true, base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=link/ }],
   ['normal-redirect', { base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=script/ }],
   ['normal-302', { tap: true, base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=302/ }],
-  ['crosssite-web', { tap: true, base: 'none', prompt: null, lands: /web\.test.*\/ok\?v=cross/ }],
+  ['crosssite-web', { tap: true, base: 'none', prompt: null, lands: /web\.test.*\/ok\?v=cross/, native: /web\.test.*\/ok\?v=cross/ }],
   ['hash-link', { tap: true, base: 'none', prompt: null, lands: /#section$/ }],
   ['spa-intercept', { tap: true, base: 'none', prompt: null, lands: /\/spa\/next$/, title: 'spa-ok' }],
   ['same-host-app', { from: 'app.test', path: null, direct: u('app.test', '/watch?v=samehost'), base: 'none', prompt: null, lands: /app\.test.*samehost/ }],
@@ -96,7 +116,11 @@ const CASES = [
   ['ask-open', { path: '/r302?to=' + encodeURIComponent('market://details?id=redirected'), base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
   ['ask-app-open', { path: '/case/applink-302-same', tap: true, base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
   ['ask-app-stay', { path: '/case/applink-302-same', tap: true, base: 'app', prompt: 'ask', act: 'stay', then: { lands: /app\.test(:\d+)?\/watch\?v=302/ } }],
-  ['landing-open', { path: '/case/applink-shortener', tap: true, base: 'app', prompt: 'landing', act: 'open', then: { app: true } }],
+  ['shortener-open', { path: '/case/applink-shortener', tap: true, base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
+  ['frame-top-open', { path: '/case/xframe-top-link', tapFrame: true, base: 'app', prompt: 'app', act: 'open', then: { app: true } }],
+  ['scheme-remember', { path: '/case/location-href', base: 'app', prompt: 'scheme', act: 'remember+open', then: { app: true }, again: { app: true } }],
+  ['spam-stay', { path: '/case/intent-spam', base: 'app', prompt: 'scheme', act: 'stay', then: { noPrompt: true } }],
+  ['not-installed', { path: '/case/applink-uninstalled', tap: true, base: 'none', prompt: 'app', act: 'open', fallback: u('uninstalled.test', '/item/u'), then: {}, again: { lands: /uninstalled\.test(:\d+)?\/item\/u/ } }],
   // settings
   ['allow-listed-site', { path: '/case/location-href', base: 'app', prompt: null, allowed: true, settings: { allowSites: ['site.test'] } }],
   ['protection-off', { path: '/case/applink-auto', base: 'app', prompt: null, allowed: true, settings: { enabled: false } }],
@@ -124,7 +148,7 @@ async function promptState() {
   for (const t of b.tabs.values()) {
     if (b.ext && t.url.startsWith(b.ext.origin + '/ask.html')) return { kind: 'ask', tab: t };
     const k = await evalIn(t.sessionId, `(() => { const h = document.querySelector('stop-deep-linking'); return h && h.style.display !== 'none' && h.getBoundingClientRect().height > 0 ? (h.dataset.kind || 'scheme') : null; })()`);
-    if (k) return { kind: k === 'landing' ? 'landing' : k, tab: t };
+    if (k) return { kind: k, tab: t };
   }
   return { kind: null };
 }
@@ -153,6 +177,7 @@ async function runCase(id, c) {
   await tapSelector(tab.sessionId, '#t'); // tap the link that brings you to the case
   await sleep(900);
   if (c.tap) { await tapSelector(mainTab().sessionId, '#t'); }
+  if (c.tapFrame) { await sleep(400); await tapSelector(mainTab().sessionId, '#f'); }
   await sleep(c.wait || 1300);
 
   const notes = [];
@@ -184,6 +209,13 @@ async function runCase(id, c) {
     if (!urls().some((x) => c.lands.test(x))) fail(`expected to land on ${c.lands}, tabs: ${urls().join(' | ')}`);
     else notes.push('landed in browser');
   }
+  if (c.native) {
+    const r = b.nav.records.find((x) => x.isMain && c.native.test(x.url));
+    if (!r) fail(`no navigation to ${c.native}`);
+    else if (!r.renderer || r.redirect) fail(`navigation to ${c.native} was not the page's own (${desc(r)})`);
+    else if (b.nav.records.some((x) => x.url.startsWith('chrome-extension:'))) fail('went through an extension page');
+    else notes.push('page navigated natively');
+  }
   if (c.title) {
     const t = await evalIn(mainTab().sessionId, 'document.title');
     if (t !== c.title) fail(`title ${t}`);
@@ -196,10 +228,22 @@ async function runCase(id, c) {
     const act = c.act.replace('remember+', '');
     if (!(await tapAction(s, act))) fail(`no "${act}" button`);
     await sleep(1500);
-    const after = simulate(b.nav.records, isApp).slice(n);
+    if (c.fallback) {
+      // Android: no app for the intent, so it loads its browser_fallback_url into the tab
+      if (!b.nav.records.slice(n).some((r) => r.url.startsWith('intent:'))) fail('"open" did not send an intent');
+      await b.cdp.send('Page.navigate', { url: c.fallback }, p.tab.sessionId).catch(() => {});
+      await sleep(800);
+      notes.push('fallback loaded (app not installed)');
+    }
+    const after = simulate(b.nav.records, isApp).slice(n).filter((r) => !c.fallback || !r.url.startsWith('intent:'));
     const opened = after.filter((r) => r.outcome === 'app');
     if (c.then.app) { if (!opened.length) fail(`"${act}" did not open the app`); else notes.push(`"${act}" opened the app`); }
     else if (opened.length) fail(`"${act}" opened the app: ${desc(opened[0])}`);
+    if (c.then.noPrompt) {
+      await sleep(800);
+      const p3 = await promptState();
+      if (p3.kind) fail(`asked again after "${act}" (${p3.kind})`); else notes.push('not asked again');
+    }
     if (c.then.lands) {
       if (!urls().some((x) => c.then.lands.test(x))) fail(`after "${act}" expected ${c.then.lands}, tabs: ${urls().join(' | ')}`);
       else notes.push(`"${act}" stayed in browser`);
@@ -212,12 +256,15 @@ async function runCase(id, c) {
       await sleep(500);
       await tapSelector(t2.sessionId, '#t'); await sleep(900);
       if (c.tap) await tapSelector(mainTab().sessionId, '#t');
+      if (c.tapFrame) { await sleep(400); await tapSelector(mainTab().sessionId, '#f'); }
       await sleep(1300);
       const again = simulate(b.nav.records, isApp).filter((r) => r.outcome === 'app');
       const p2 = await promptState();
       if (p2.kind) fail(`asked again although remembered (${p2.kind})`);
       if (c.again.app && !again.length) fail('remembered "open in app" did not open the app');
+      else if (!c.again.app && again.length) fail('opened the app the second time: ' + desc(again[0]));
       else notes.push('remembered');
+      if (c.again.lands && !urls().some((x) => c.again.lands.test(x))) fail(`second time expected ${c.again.lands}, tabs: ${urls().join(' | ')}`);
     }
   } else if (c.act) fail('nothing to answer');
   if (VERBOSE || !ok) for (const r of simulate(b.nav.records, isApp)) notes.push('   ' + desc(r) + (r.outcome ? ` => ${r.outcome}` : ''));

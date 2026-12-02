@@ -51,8 +51,12 @@ async function findExe(name) {
   };
   if (known[name]) return known[name];
   // Branded Chrome ignores --load-extension since v137; Playwright's Chromium honours it.
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH;
   const { chromium } = await import('playwright');
-  return chromium.executablePath();
+  const exe = chromium.executablePath();
+  // a preinstalled Playwright Chromium of another version (e.g. cloud containers)
+  if (!existsSync(exe) && existsSync('/opt/pw-browsers/chromium')) return '/opt/pw-browsers/chromium';
+  return exe;
 }
 
 /**
@@ -66,6 +70,7 @@ export async function launch({ browser = 'chromium', withExtension = true, headl
     '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check',
     '--host-resolver-rules=MAP *.test 127.0.0.1', '--disable-features=HttpsUpgrades,HttpsFirstModeV2ForTypedNavigations',
     ...(headless ? ['--headless=new'] : []),
+    ...(process.getuid && process.getuid() === 0 ? ['--no-sandbox'] : []),
     ...(withExtension ? [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`] : []),
     'about:blank',
   ];

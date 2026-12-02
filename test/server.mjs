@@ -1,14 +1,17 @@
 // One local HTTP server that plays several sites (the browser maps *.test to 127.0.0.1):
 //   site.test        the page you are on
-//   app.test         a site whose app is installed AND which the extension knows (like youtube.com)
-//   other-app.test   a site whose app is installed but the extension does NOT know
-//   web.test         an ordinary site with no app
+//   app.test         a site whose app is installed (publishes assetlinks.json, like youtube.com)
+//   other-app.test   another such site, never seen before by the extension
+//   *.wild.test      an app with a wildcard App Link (assetlinks.json only on wild.test)
+//   slow.test        an app site whose assetlinks.json takes 6 s (the extension must not hang)
+//   web.test         an ordinary site with no app (assetlinks.json: 404)
 //   short.test       a link shortener / interstitial
 //   www.google.test  a search engine with /url?q= click-tracking links
 import http from 'node:http';
 
-export const APP_HOSTS = ['app.test', 'other-app.test']; // apps "installed" on the simulated phone
-export const KNOWN_APP_DOMAINS = ['app.test'];           // what the extension is told about
+export const APP_HOSTS = ['app.test', 'other-app.test', 'wild.test']; // apps "installed" on the simulated phone
+// sites that publish assetlinks.json (an app exists; installed or not)
+const ASSETLINKS = { 'app.test': 'com.example.app', 'other-app.test': 'com.example.other', 'wild.test': 'com.example.wild', 'slow.test': 'com.example.slow', 'uninstalled.test': 'com.example.gone' };
 
 let PORT = 0;
 export const u = (host, path = '/') => `http://${host}:${PORT}${path}`;
@@ -62,6 +65,18 @@ export const PAGES = {
   'applink-shortener': () => page(link(u('short.test', '/s302?to=' + encodeURIComponent(u('app.test', '/watch?v=short'))))),
   'applink-short-js': () => page(link(u('short.test', '/sjs?to=' + encodeURIComponent(u('app.test', '/watch?v=shortjs'))))),
   'applink-post': () => page(`<form method=post action="${u('app.test', '/post')}"><input name=a value=1><button id=t>tap me</button></form>`),
+  'applink-window-open': () => page(`<button id=t onclick="window.open('${u('app.test', '/watch?v=open')}')">tap me</button>`),
+  'applink-wild': () => page(link(u('sub.wild.test', '/item/w'))),
+  'applink-slow': () => page(link(u('slow.test', '/item/slow'))),
+  'applink-uninstalled': () => page(link(u('uninstalled.test', '/item/u'))),
+  'applink-3hop': () => page(link(u('short.test', '/s302?to=' + encodeURIComponent('/s302?to=' + encodeURIComponent(u('web.test', '/r302?to=' + encodeURIComponent(u('other-app.test', '/item/3hop')))))))),
+  // ---- hidden tricks ----
+  'popup-drive': () => page(`<button id=t onclick="const w=window.open('');w.location=${esc(JSON.stringify(INTENT()))}">tap me</button>`),
+  'popup-drive-applink': () => page(`<button id=t onclick="const w=window.open('');w.location.href='${u('other-app.test', '/item/popup')}'">tap me</button>`),
+  'iframe-drive': () => page(`<button id=t onclick="const f=document.createElement('iframe');document.body.append(f);f.contentWindow.location='spotify://track/2'">tap me</button>`),
+  'xframe-top-link': () => page(`<iframe id=f style="width:100%;height:400px;border:0" src="${u('web.test', '/frame-top?to=' + encodeURIComponent(u('other-app.test', '/item/frametop')))}"></iframe>`),
+  'xframe-top-intent': () => page(`<iframe id=f style="width:100%;height:400px;border:0" src="${u('web.test', '/frame-top?to=' + encodeURIComponent('intent://x#Intent;scheme=fooapp;package=com.foo;end'))}"></iframe>`),
+  'intent-spam': () => page(`<script>setInterval(()=>{location.href='fooapp://spam'},300)</script>`),
   // ---- ordinary navigation that must keep working ----
   'normal-link': () => page(link('/ok?v=link')),
   'normal-redirect': () => page(`<script>location.href='/ok?v=script'</script>`),
@@ -76,12 +91,22 @@ function handler(req, res) {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   const html = (s) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(s); };
+  if (p === '/.well-known/assetlinks.json') {
+    const pkg = ASSETLINKS[host];
+    const reply = () => {
+      if (!pkg) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('not found'); }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: pkg, sha256_cert_fingerprints: ['00:11'] } }]));
+    };
+    return host === 'slow.test' ? setTimeout(reply, 6000) : reply();
+  }
   if (p === '/r302' || p === '/s302') { res.writeHead(302, { location: url.searchParams.get('to') }); return res.end(); }
   if (p === '/sjs') return html(page(`<p>redirecting…</p><script>setTimeout(()=>location.replace(${JSON.stringify(url.searchParams.get('to'))}),200)</script>`));
   if (p === '/from') return html(page(link(url.searchParams.get('to'))));
   if (p === '/url' && host.includes('google')) { res.writeHead(302, { location: url.searchParams.get('q') }); return res.end(); }
   if (p === '/search' && host.includes('google')) return html(page(link('/url?q=' + encodeURIComponent(url.searchParams.get('to')) + '&sa=U')));
   if (p === '/xframe') return html(page(`<iframe src="${u('web.test', '/frame-launch')}"></iframe>`));
+  if (p === '/frame-top') return html(page(`<a id=t target=_top style="display:block;height:360px" href="${esc(url.searchParams.get('to'))}">tap me</a>`));
   if (p === '/frame-launch') return html(page(`<script>location.href='msteams://l/meetup-join/1'</script>`));
   if (p.startsWith('/case/')) {
     const f = PAGES[p.slice(6)];

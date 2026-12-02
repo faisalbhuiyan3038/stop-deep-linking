@@ -1,15 +1,16 @@
 {
-    "name":  "stop-deep-linking",
-    "private":  true,
-    "type":  "module",
-    "scripts":  {
-                    "icons":  "node tools/make-icons.mjs",
-                    "test":  "node test/run.mjs",
-                    "test:baseline":  "node test/run.mjs --baseline",
-                    "test:real":  "node test/real-sites.mjs",
-                    "pack":  "node tools/pack.mjs"
-                },
-    "devDependencies":  {
-                            "playwright":  "^1.65.0"
-                        }
+  "name": "stop-deep-linking",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "icons": "node tools/make-icons.mjs",
+    "test": "node test/run.mjs",
+    "test:baseline": "node test/run.mjs --baseline",
+    "test:real": "node test/real-sites.mjs",
+    "pack": "node tools/sync-common.mjs --check && node tools/pack.mjs",
+    "sync": "node tools/sync-common.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.0"
+  }
 }

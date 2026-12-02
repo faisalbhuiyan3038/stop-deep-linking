@@ -2,22 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open in app?</title>
-<link rel="stylesheet" href="ui.css">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Opening…</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fef7ff; }
+  @media (prefers-color-scheme: dark) { html, body { background: #141218; } }
+  .gone { font: 14px/1.5 Roboto, system-ui, sans-serif; color: #49454f; text-align: center; padding: 40vh 24px 0; }
+  @media (prefers-color-scheme: dark) { .gone { color: #cac4d0; } }
+  [hidden] { display: none; }
+</style>
 </head>
-<body class="page">
-  <main class="card" id="card" hidden>
-    <h1 id="what">Open in app?</h1>
-    <p id="why" class="muted"></p>
-    <p class="mono" id="url">—</p>
-    <label class="remember"><input type="checkbox" id="remember" data-act="remember"><span id="rememberLabel"></span></label>
-    <div class="btns">
-      <button id="stay" data-act="stay">Stay in browser</button>
-      <button id="open" class="primary" data-act="open">Open app</button>
-    </div>
-  </main>
+<body>
+  <p class="gone" id="gone" hidden></p>
   <script src="src/common.js"></script>
+  <script src="src/sheet.js"></script>
   <script src="ask.js"></script>
 </body>
 </html>
