@@ -1,4 +1,4 @@
-// Packs extension/ into dist/stop-deep-linking.zip with forward-slash entry names.
+// Packs extension/ into dist/open-in-app.zip with forward-slash entry names.
 // (Windows PowerShell's Compress-Archive writes "src\guard.js", which Android
 // browsers extract as a single file name, so the manifest can't find its scripts.)
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = path.join(root, 'extension');
-const out = path.join(root, 'dist', 'stop-deep-linking.zip');
+const out = path.join(root, 'dist', 'open-in-app.zip');
 
 const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };

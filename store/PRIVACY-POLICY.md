@@ -1,8 +1,8 @@
-# Privacy Policy: Stop Deep Linking
+# Privacy Policy: Open in App?
 
 _Last updated: December 2026_
 
-Stop Deep Linking is a browser extension that asks before a website opens an app.
+Open in App? is a browser extension that asks before a website opens an app.
 
 **What it stores.** Your settings, the choices you ask it to remember, a list of apps found not to be installed, and a cache of which websites have an Android app. This is stored only on your device (chrome.storage) and is removed when you uninstall the extension.
 

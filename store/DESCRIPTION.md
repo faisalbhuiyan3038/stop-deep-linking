@@ -1,7 +1,9 @@
 # Chrome Web Store listing
 
 ## Name
-Stop Deep Linking
+Open in App? – Ask Before Opening Apps & Block App Redirects
+
+(Short name shown in the toolbar and popup: Open in App?)
 
 ## Summary (max 132 characters)
 Ask before websites open apps. A native "Open in app?" prompt for links, redirects and intent:// tricks, like Firefox and Edge.
@@ -13,7 +15,7 @@ Productivity (alternative: Privacy & Security)
 
 I got tired of tapping a link and getting thrown into an app I never asked for, or into the Play Store, because the page fired an intent:// behind my back. Firefox and Edge on Android ask first. My browser didn't, so I built this.
 
-Stop Deep Linking gives you the same "Open in app?" prompt:
+Open in App? gives you the same "Open in app?" prompt:
 
 • Detects app links automatically, the same way Android does (no lists to maintain)
 • Catches the sneaky stuff: redirects, link shorteners, intent:// and market:// links, hidden iframes, links inside ads

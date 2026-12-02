@@ -1,4 +1,6 @@
-# Stop Deep Linking
+# Open in App?
+
+_Ask Before Opening Apps & Block App Redirects (formerly Stop Deep Linking)._
 
 A Manifest V3 extension for Chromium browsers on Android that **asks before a website opens an
 app**, the way Firefox, Edge and Quetta do (*Open links in apps → Ask before opening*). It covers
@@ -92,7 +94,7 @@ An extension can't ask Android which apps are installed. So:
 
 **Desktop (Chrome / Edge / Vivaldi / Brave …):** `chrome://extensions` → Developer mode → *Load unpacked* → pick the `extension/` folder.
 
-**Android (Edge, Kiwi-style browsers, Lemur, Yandex …):** `npm run pack`, copy `dist/stop-deep-linking.zip`
+**Android (Edge, Kiwi-style browsers, Lemur, Yandex …):** `npm run pack`, copy `dist/open-in-app.zip`
 to the phone, then load it from the browser's extensions page (developer mode on).
 Don't zip with Windows PowerShell's `Compress-Archive`: it stores paths as `src\guard.js`, which
 Android extracts as one file name, so the extension fails to load.

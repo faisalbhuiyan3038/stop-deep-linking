@@ -6,7 +6,7 @@ Copy each block into the field of the same name in the Developer Dashboard → *
 
 ## Single purpose description
 
-> Stop Deep Linking asks before a website opens an app. When a page, a link or a redirect tries to leave the browser for an app (intent://, market://, fb:// and other app links, or https links that an Android app claims, such as YouTube or Instagram links), the extension pauses it and shows an "Open in app?" prompt with Open / Stay in browser, like the built-in option in Firefox and Edge for Android. Everything the extension does serves this one purpose.
+> Open in App? asks before a website opens an app. When a page, a link or a redirect tries to leave the browser for an app (intent://, market://, fb:// and other app links, or https links that an Android app claims, such as YouTube or Instagram links), the extension pauses it and shows an "Open in app?" prompt with Open / Stay in browser, like the built-in option in Firefox and Edge for Android. Everything the extension does serves this one purpose.
 
 ---
 
