@@ -18,11 +18,11 @@ Copy each block into the field of the same name in the Developer Dashboard → *
 
 ### declarativeNetRequest
 
-> Some links reach an app through a server redirect (for example a link shortener answering "302 Location: market://…" or "Location: https://youtube.com/…"). Android chooses the app as soon as that redirect arrives, before any page script can react, so the extension uses declarativeNetRequest rules on the redirect response to show its prompt page instead. It also adds a frame-src Content-Security-Policy to pages so hidden iframes cannot launch app schemes. The rules never read or change page content.
+> Some links reach an app through a server redirect (for example a link shortener answering "302 Location: market://…" or "Location: https://youtube.com/…"). Android chooses the app as soon as that redirect arrives, before any page script can react, so the extension uses declarativeNetRequest rules on the redirect response to show its prompt page instead. When the user continues in the browser, a one-time rule re-sends the Referer header the original redirect would have carried, for that tab and page only, so sign-in and verification links keep working. It also adds a frame-src Content-Security-Policy to pages so hidden iframes cannot launch app schemes. The rules never read or change page content.
 
 ### webRequest
 
-> Used only to observe (not block or modify) the Location header of main-frame redirects, so the prompt can tell the user which app or site the redirect was going to and offer "Open" for it. Nothing is recorded beyond the most recent redirect per tab, kept in memory/session storage only.
+> Used only to observe (not block or modify) main-frame redirects: the Location header, so the prompt can tell the user which app or site the redirect was going to and offer "Open" for it, and the Referer the original request sent, so continuing in the browser carries the same referrer. Nothing is recorded beyond the most recent redirect per tab, kept in memory/session storage only and never sent anywhere.
 
 ### favicon
 

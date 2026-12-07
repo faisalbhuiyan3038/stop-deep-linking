@@ -61,6 +61,12 @@ that have not been checked yet are held for the moment the lookup takes and then
 | **Open**, but the app turns out not to be installed | Android loads the fallback page; the extension notices and stops asking for that site |
 | **Stay in browser** | the extension loads the page into the tab itself (a browser-started chain, so no app can open) |
 
+**A caught redirect continues like the real one.** When `ask.html` goes on to the redirect's target
+(no app, or **Stay in browser**), the request carries what the browser's own redirect would have
+carried: the original request's `Referer` (re-sent for that tab and URL only, via a one-shot
+session rule) and the original link's `#fragment` when the `Location` has none. Cookies the redirect
+sets are kept by the browser. Sign-in and verification links (`…/magic-link#token`) rely on these.
+
 Click trackers (`google.com/url?q=`, `l.facebook.com`, link shorteners …) need no special handling:
 their redirect is checked like any other hop.
 
@@ -89,6 +95,8 @@ An extension can't ask Android which apps are installed. So:
 - A frame the page drives to a custom scheme (`iframe.contentWindow.location = 'app://'`) is blocked
   by the CSP, but Chrome doesn't say which app it was, so there is no prompt for it.
 - Redirects produced inside a site's own Service Worker are invisible to extensions.
+- After a caught redirect, the next page sees a browser-started request: `Sec-Fetch-Site: none` and an
+  empty `document.referrer` (the `Referer` header itself is kept). Extensions can't set these.
 
 ## Install
 
@@ -120,7 +128,7 @@ sites publish `assetlinks.json` like real ones (`app.test`, `other-app.test`, `*
 ```
 npm install                      # Playwright's Chromium (branded Chrome ignores --load-extension)
 npx playwright install chromium  # or set CHROMIUM_PATH to a Chromium build
-npm test                         # 71 cases with the extension: no app may open unasked, the right prompt must show
+npm test                         # 73 cases with the extension: no app may open unasked, the right prompt must show
 npm run test:baseline            # same cases without it: proves each one really opens an app on Android
 node test/run.mjs --only=applink -v          # some cases, with the navigation trace
 node test/run.mjs --browser=edge             # or vivaldi, or a path to any Chromium exe

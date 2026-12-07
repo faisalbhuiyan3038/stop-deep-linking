@@ -130,6 +130,7 @@ export async function launch({ browser = 'chromium', withExtension = true, headl
       const sw = targetInfos.find((t) => t.type === 'service_worker' && t.url.endsWith('/src/background.js'));
       if (sw) {
         const s = (await cdp.send('Target.attachToTarget', { targetId: sw.targetId, flatten: true })).sessionId;
+        await cdp.send('Runtime.runIfWaitingForDebugger', {}, s).catch(() => {});
         const id = new URL(sw.url).host;
         ext = {
           id, origin: `chrome-extension://${id}`,

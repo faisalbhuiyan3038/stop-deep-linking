@@ -83,6 +83,9 @@ export const PAGES = {
   'normal-302': () => page(link('/r302?to=/ok%3Fv%3D302')),
   'crosssite-web': () => page(link(u('web.test', '/ok?v=cross'))),
   'hash-link': () => page(`${link('#section')}<div style="height:3000px"></div><p id=section>s</p>`),
+  // ---- a caught redirect must continue like the real one (cookie, referrer, fragment) ----
+  'hop-ctx-web': () => page(link(u('web.test', '/ctx302?to=' + encodeURIComponent(u('web.test', '/ctx-check'))) + '#frag', 'referrerpolicy=unsafe-url')),
+  'hop-ctx-app': () => page(link(u('short.test', '/ctx302?to=' + encodeURIComponent(u('app.test', '/ctx-check'))) + '#frag', 'referrerpolicy=unsafe-url')),
   'spa-intercept': () => page(`${link('/spa/next')}<script>navigation.addEventListener('navigate',e=>{if(e.canIntercept&&new URL(e.destination.url).pathname==='/spa/next')e.intercept({handler(){document.title='spa-ok'}})})</script>`),
 };
 
@@ -101,6 +104,11 @@ function handler(req, res) {
     return host === 'slow.test' ? setTimeout(reply, 6000) : reply();
   }
   if (p === '/r302' || p === '/s302') { res.writeHead(302, { location: url.searchParams.get('to') }); return res.end(); }
+  if (p === '/ctx302') { res.writeHead(302, { location: url.searchParams.get('to'), 'set-cookie': 'hopc=1; Path=/; SameSite=Lax' }); return res.end(); }
+  if (p === '/ctx-check') {
+    const got = { cookie: req.headers.cookie || '', referer: req.headers.referer || '', site: req.headers['sec-fetch-site'] || '' };
+    return html(page(`<p id=ok>ctx</p><script>document.title=JSON.stringify({...${JSON.stringify(got)},hash:location.hash})</script>`));
+  }
   if (p === '/sjs') return html(page(`<p>redirecting…</p><script>setTimeout(()=>location.replace(${JSON.stringify(url.searchParams.get('to'))}),200)</script>`));
   if (p === '/from') return html(page(link(url.searchParams.get('to'))));
   if (p === '/url' && host.includes('google')) { res.writeHead(302, { location: url.searchParams.get('q') }); return res.end(); }

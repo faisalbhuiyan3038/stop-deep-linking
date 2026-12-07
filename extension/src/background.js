@@ -234,14 +234,33 @@ async function maybeNotInstalled(tabId, url) {
 // ---------------- where a caught redirect pointed ----------------
 // The rules above can only pass the redirecting URL to ask.html; the Location header
 // (the app link or site) is read here so ask.html can offer "Open".
-const lastRedirect = new Map(); // tabId -> { src, target, time }
-chrome.webRequest.onHeadersReceived.addListener((d) => {
+// It also keeps what the real redirect would have carried on, so the page after it gets the
+// same request (sign-in and verification links check these):
+//   the original request's Referer, and the URL #fragment, which a redirect without one inherits.
+const lastRedirect = new Map(); // tabId -> { src, target, referer, time }
+const referers = new Map(); // requestId -> Referer sent
+chrome.webRequest.onSendHeaders.addListener((d) => {
+  if (d.tabId < 0) return;
+  ctxSent(d.tabId, d.url);
+  const h = (d.requestHeaders || []).find((x) => x.name.toLowerCase() === 'referer');
+  if (h) referers.set(d.requestId, h.value); else referers.delete(d.requestId);
+}, { urls: ['<all_urls>'], types: ['main_frame'] }, ['requestHeaders', 'extraHeaders']);
+chrome.webRequest.onCompleted.addListener((d) => referers.delete(d.requestId), { urls: ['<all_urls>'], types: ['main_frame'] });
+chrome.webRequest.onErrorOccurred.addListener((d) => referers.delete(d.requestId), { urls: ['<all_urls>'], types: ['main_frame'] });
+
+chrome.webRequest.onHeadersReceived.addListener(async (d) => {
   if (d.statusCode < 300 || d.statusCode > 399 || d.tabId < 0) return;
   const loc = (d.responseHeaders || []).find((h) => h.name.toLowerCase() === 'location');
   if (!loc || !loc.value) return;
   let target;
   try { target = new URL(loc.value, d.url).href; } catch { target = loc.value; }
-  const r = { src: d.url, target, time: Date.now() };
+  if (SDL.isWeb(target) && !target.includes('#')) {
+    // request URLs usually drop the #fragment; the tab's pending URL still has it
+    const tab = await chrome.tabs.get(d.tabId).catch(() => null);
+    const p = tab && (tab.pendingUrl || '');
+    if (p.includes('#') && noHash(p) === noHash(d.url)) target += p.slice(p.indexOf('#'));
+  }
+  const r = { src: d.url, target, referer: referers.get(d.requestId) || '', time: Date.now() };
   lastRedirect.set(d.tabId, r);
   chrome.storage.session.get('redirects').then(({ redirects = {} }) => {
     redirects[d.tabId] = r;
@@ -255,11 +274,41 @@ async function redirectInfo(tabId, src) {
   for (let i = 0; i < 20; i++) {
     let r = lastRedirect.get(tabId);
     if (!r) r = ((await chrome.storage.session.get('redirects')).redirects || {})[tabId];
-    if (r && (!src || r.src === src)) return r;
+    if (r && (!src || r.src === src)) { await keepReferer(tabId, r); return r; }
     await new Promise((res) => setTimeout(res, 50));
   }
   return null;
 }
+
+// The page continues to the target itself (ask.js), which sends no Referer: put back the one
+// the real redirect would have sent, for that tab and URL only, until it is requested.
+// shortcut: Sec-Fetch-Site/initiator and document.referrer can't be set by an extension; they read
+// as browser-initiated. Upgrade only if a site is found that checks them.
+// shortcut: if the worker restarts before cleanup, the rule stays until the next caught redirect
+// in that tab or a browser restart; harmless (same tab, same URL, the referrer it really had).
+const CTX_ID = (tabId) => 1000 + tabId; // one session rule per tab (ids 1-7 are the rules above)
+const ctxTimers = new Map(); // tabId -> { url, timer }
+async function keepReferer(tabId, r) {
+  if (!r.referer || !SDL.isWeb(r.target)) return;
+  const url = noHash(r.target);
+  const rule = {
+    id: CTX_ID(tabId), priority: 3,
+    condition: { tabIds: [tabId], resourceTypes: ['main_frame'], regexFilter: '^' + url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(#.*)?$' }, // request URLs may keep the #fragment
+    action: { type: 'modifyHeaders', requestHeaders: [{ header: 'referer', operation: 'set', value: r.referer }] },
+  };
+  try { await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rule.id], addRules: [rule] }); }
+  catch (e) { return console.warn('referer rule unavailable:', e.message); } // e.g. URL too long for a regex rule
+  clearTimeout(ctxTimers.get(tabId)?.timer);
+  ctxTimers.set(tabId, { url, timer: setTimeout(() => dropReferer(tabId), BOUNCE_MS) });
+}
+function dropReferer(tabId) {
+  const c = ctxTimers.get(tabId);
+  if (!c) return;
+  clearTimeout(c.timer);
+  ctxTimers.delete(tabId);
+  chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [CTX_ID(tabId)] }).catch(() => {});
+}
+const ctxSent = (tabId, url) => { const c = ctxTimers.get(tabId); if (c && c.url === noHash(url)) setTimeout(() => dropReferer(tabId), 0); };
 
 // ---------------- prompts in pages the extension shows itself ----------------
 // (popups a page drove itself: ask.html?k=t&t=<token>)
@@ -375,6 +424,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   opening.delete(tabId);
   lastRedirect.delete(tabId);
+  dropReferer(tabId);
   const st = await chrome.storage.session.get(['counts', 'redirects', 'watchTabs']);
   for (const k of ['counts', 'redirects', 'watchTabs']) if (st[k] && st[k][tabId]) { delete st[k][tabId]; await chrome.storage.session.set({ [k]: st[k] }); }
   unpassTab(tabId);

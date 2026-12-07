@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Open in App? – Ask Before Opening Apps & Block App Redirects",
   "short_name": "Open in App?",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Ask before websites open apps: a native \"Open in app?\" prompt for app links, redirects and intent:// links, like Firefox and Edge.",
   "minimum_chrome_version": "111",
   "permissions": [

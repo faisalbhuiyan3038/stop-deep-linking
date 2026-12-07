@@ -42,6 +42,7 @@ const TEST_SETTINGS = { enabled: true, mode: 'ask', allowSites: [], appChoices: 
  *   then      after act: { app: true } (app must open now) | { lands } | { noPrompt: true } (not asked again)
  *   fallback  after "open", play Android loading the intent's browser_fallback_url (app not installed)
  *   settings  extension settings for this case
+ *   ctx       the landed page's request context (/ctx-check title JSON) must match: { key: regex }
  */
 const srv = await start(); // before CASES: u() needs the port
 const CASES = [
@@ -104,6 +105,8 @@ const CASES = [
   ['normal-302', { tap: true, base: 'none', prompt: null, lands: /site\.test.*\/ok\?v=302/ }],
   ['crosssite-web', { tap: true, base: 'none', prompt: null, lands: /web\.test.*\/ok\?v=cross/, native: /web\.test.*\/ok\?v=cross/ }],
   ['hash-link', { tap: true, base: 'none', prompt: null, lands: /#section$/ }],
+  ['hop-ctx-web', { tap: true, base: 'none', prompt: null, lands: /web\.test.*\/ctx-check/, wait: 2500,
+    ctx: { cookie: /hopc=1/, referer: /site\.test.*\/case\/hop-ctx-web/, hash: /^#frag$/ } }],
   ['spa-intercept', { tap: true, base: 'none', prompt: null, lands: /\/spa\/next$/, title: 'spa-ok' }],
   ['same-host-app', { from: 'app.test', path: null, direct: u('app.test', '/watch?v=samehost'), base: 'none', prompt: null, lands: /app\.test.*samehost/ }],
   // answering the prompt
@@ -115,6 +118,8 @@ const CASES = [
   ['applink-remember', { path: '/case/applink-tap', tap: true, base: 'app', prompt: 'app', act: 'remember+open', then: { app: true }, again: { app: true } }],
   ['ask-open', { path: '/r302?to=' + encodeURIComponent('market://details?id=redirected'), base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
   ['ask-app-open', { path: '/case/applink-302-same', tap: true, base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
+  ['hop-ctx-app', { path: '/case/hop-ctx-app', tap: true, base: 'app', prompt: 'ask', act: 'stay', then: { lands: /app\.test.*\/ctx-check/ },
+    ctx: { referer: /site\.test.*\/case\/hop-ctx-app/, hash: /^#frag$/ } }],
   ['ask-app-stay', { path: '/case/applink-302-same', tap: true, base: 'app', prompt: 'ask', act: 'stay', then: { lands: /app\.test(:\d+)?\/watch\?v=302/ } }],
   ['shortener-open', { path: '/case/applink-shortener', tap: true, base: 'app', prompt: 'ask', act: 'open', then: { app: true } }],
   ['frame-top-open', { path: '/case/xframe-top-link', tapFrame: true, base: 'app', prompt: 'app', act: 'open', then: { app: true } }],
@@ -165,6 +170,17 @@ async function setSettings(extra = {}) {
   await sleep(150);
 }
 
+// /ctx-check reports what its request carried; compare with the case's expectations.
+async function checkCtx(c, notes, fail) {
+  const t = [...b.tabs.values()].find((x) => /\/ctx-check/.test(x.url));
+  let got = null;
+  try { got = JSON.parse(await evalIn(t.sessionId, 'document.title')); } catch {}
+  if (!got) return fail('no /ctx-check page');
+  const bad = Object.keys(c.ctx).filter((k) => !c.ctx[k].test(got[k] || ''));
+  if (bad.length) fail('lost on the way: ' + bad.map((k) => `${k}=${JSON.stringify(got[k])}`).join(' '));
+  else notes.push('context kept: ' + JSON.stringify(got));
+}
+
 async function runCase(id, c) {
   await setSettings(c.settings);
   const tab = await resetTabs();
@@ -191,6 +207,7 @@ async function runCase(id, c) {
     const got = launched.length ? 'app' : asked.length ? 'browser-prompt' : 'none';
     if (got !== c.base) fail(`expected ${c.base} without the extension, got ${got}`);
     notes.push(launched.length ? 'app opens: ' + desc(launched[0]) + ` (${launched[0].why})` : asked.length ? 'browser asks: ' + desc(asked[0]) : 'nothing opens');
+    if (c.ctx) { await sleep(300); await checkCtx(c, notes, fail); }
     if (VERBOSE) for (const r of before) notes.push('   ' + desc(r) + (r.outcome ? ` => ${r.outcome}` : ''));
     return { id, ok, notes };
   }
@@ -267,6 +284,7 @@ async function runCase(id, c) {
       if (c.again.lands && !urls().some((x) => c.again.lands.test(x))) fail(`second time expected ${c.again.lands}, tabs: ${urls().join(' | ')}`);
     }
   } else if (c.act) fail('nothing to answer');
+  if (c.ctx) await checkCtx(c, notes, fail);
   if (VERBOSE || !ok) for (const r of simulate(b.nav.records, isApp)) notes.push('   ' + desc(r) + (r.outcome ? ` => ${r.outcome}` : ''));
   return { id, ok, notes };
 }
